@@ -33,6 +33,11 @@ import {
 } from "../lib/app-adaptation";
 import { mappingActionErrorText } from "../lib/mapping-error";
 import {
+  createHorizontalDragController,
+  scrollHorizontallyByKey,
+  scrollHorizontallyByWheel,
+} from "../lib/horizontal-scroll";
+import {
   reportAccessDeniedRepairHintShown,
   shouldShowAccessDeniedRepairHint,
 } from "../lib/reconnect-repair-hint";
@@ -286,97 +291,58 @@ function selectProfileScope(profileId: string | null): void {
 /** 键位方案区域（胶囊行 + 提示文字）：悬停时把普通鼠标滚轮的竖直滚动转成胶囊行横向滚动。 */
 function handleScopeChipsWheel(event: WheelEvent): void {
   const root = event.currentTarget as HTMLElement | null;
-  const el = root?.querySelector<HTMLElement>(".scope-chips") ?? null;
-  if (!el || el.scrollWidth <= el.clientWidth) return;
-  const delta =
-    Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
-  if (delta === 0) return;
-  const before = el.scrollLeft;
-  el.scrollLeft += delta;
-  if (el.scrollLeft !== before) event.preventDefault();
+  scrollHorizontallyByWheel(root?.querySelector<HTMLElement>(".scope-chips") ?? null, event);
 }
 
-const SCOPE_CHIPS_DRAG_THRESHOLD = 4;
-let scopeChipsDrag: {
-  pointerId: number;
-  startX: number;
-  startScrollLeft: number;
-  moved: boolean;
-} | null = null;
-let suppressScopeChipsClick = false;
-let suppressScopeChipsClickTimer: number | undefined;
+function handleScopeChipsKeydown(event: KeyboardEvent): void {
+  const root = event.currentTarget as HTMLElement | null;
+  scrollHorizontallyByKey(root?.querySelector<HTMLElement>(".scope-chips") ?? null, event);
+}
+
+const scopeChipsDragController = createHorizontalDragController();
 
 /** 按住胶囊行左右拖动也可以横向滚动（与滚轮滚动并存）。 */
 function startScopeChipsDrag(event: PointerEvent): void {
-  const el = event.currentTarget as HTMLElement | null;
-  if (!el || el.scrollWidth <= el.clientWidth) return;
-  if (event.pointerType === "mouse" && event.button !== 0) return;
-  scopeChipsDrag = {
-    pointerId: event.pointerId,
-    startX: event.clientX,
-    startScrollLeft: el.scrollLeft,
-    moved: false,
-  };
-  suppressScopeChipsClick = false;
+  scopeChipsDragController.start(event);
 }
 
 function moveScopeChipsDrag(event: PointerEvent): void {
-  const drag = scopeChipsDrag;
-  if (!drag) return;
-  const el = event.currentTarget as HTMLElement | null;
-  if (!el) return;
-  const deltaX = event.clientX - drag.startX;
-  if (!drag.moved) {
-    if (Math.abs(deltaX) < SCOPE_CHIPS_DRAG_THRESHOLD) return;
-    drag.moved = true;
-    el.classList.add("is-dragging");
-    // 越过阈值确认在拖动后才捕获指针，避免普通点击被重定向到容器而选不中方案。
-    try {
-      el.setPointerCapture?.(drag.pointerId);
-    } catch {
-      // 指针已释放（例如合成事件）时忽略捕获失败，仍按元素内拖动处理。
-    }
-  }
-  el.scrollLeft = drag.startScrollLeft - deltaX;
-  event.preventDefault();
+  scopeChipsDragController.move(event);
 }
 
 function endScopeChipsDrag(event: PointerEvent): void {
-  const drag = scopeChipsDrag;
-  if (!drag) return;
-  scopeChipsDrag = null;
-  const el = event.currentTarget as HTMLElement | null;
-  if (el) {
-    el.classList.remove("is-dragging");
-    if (drag.moved) {
-      try {
-        el.releasePointerCapture?.(drag.pointerId);
-      } catch {
-        // 指针已释放时忽略。
-      }
-    }
-  }
-  if (!drag.moved) return;
-  suppressScopeChipsClick = true;
-  if (suppressScopeChipsClickTimer !== undefined) {
-    window.clearTimeout(suppressScopeChipsClickTimer);
-  }
-  suppressScopeChipsClickTimer = window.setTimeout(() => {
-    suppressScopeChipsClick = false;
-    suppressScopeChipsClickTimer = undefined;
-  }, 0);
+  scopeChipsDragController.end(event);
 }
 
 /** 拖动结束后浏览器仍会在起点胶囊上补发一次 click，拦下它避免误选方案。 */
 function handleScopeChipsClickCapture(event: MouseEvent): void {
-  if (!suppressScopeChipsClick) return;
-  suppressScopeChipsClick = false;
-  if (suppressScopeChipsClickTimer !== undefined) {
-    window.clearTimeout(suppressScopeChipsClickTimer);
-    suppressScopeChipsClickTimer = undefined;
-  }
-  event.preventDefault();
-  event.stopPropagation();
+  scopeChipsDragController.clickCapture(event);
+}
+
+function handleRemoteCardsWheel(event: WheelEvent): void {
+  scrollHorizontallyByWheel(event.currentTarget as HTMLElement | null, event);
+}
+
+function handleRemoteCardsKeydown(event: KeyboardEvent): void {
+  scrollHorizontallyByKey(event.currentTarget as HTMLElement | null, event);
+}
+
+const remoteCardsDragController = createHorizontalDragController();
+
+function startRemoteCardsDrag(event: PointerEvent): void {
+  remoteCardsDragController.start(event);
+}
+
+function moveRemoteCardsDrag(event: PointerEvent): void {
+  remoteCardsDragController.move(event);
+}
+
+function endRemoteCardsDrag(event: PointerEvent): void {
+  remoteCardsDragController.end(event);
+}
+
+function handleRemoteCardsClickCapture(event: MouseEvent): void {
+  remoteCardsDragController.clickCapture(event);
 }
 
 function membershipRoute(): void {
@@ -405,7 +371,7 @@ const CANVAS_HEIGHT = CANVAS_BASE_HEIGHT + 6 * CARD_GAP_EXTRA;
  * 76px 行距；左列 7 张，右列 8 张（语音卡固定在第 5 行），真机图为 155×510 竖版。 */
 const CHROMECAST_CANVAS_HEIGHT = 650;
 const CHROMECAST_CARD_HEIGHT = 72;
-const CHROMECAST_FIRST_CARD_CENTER_Y = 45.6;
+const CHROMECAST_FIRST_CARD_CENTER_Y = 37.0;
 const CHROMECAST_CARD_ROW_SPACING = 76;
 function chromecastRow(index: number): number {
   return (
@@ -3104,7 +3070,17 @@ onUnmounted(() => {
         <p class="page-subtitle">{{ t("点击按键进行设置") }}</p>
       </div>
       <div class="mapping-header-controls">
-        <div v-if="deviceSnapshots.length" class="remote-card-row">
+        <div
+          v-if="deviceSnapshots.length"
+          class="remote-card-row"
+          @wheel="handleRemoteCardsWheel"
+          @keydown="handleRemoteCardsKeydown"
+          @pointerdown="startRemoteCardsDrag"
+          @pointermove="moveRemoteCardsDrag"
+          @pointerup="endRemoteCardsDrag"
+          @pointercancel="endRemoteCardsDrag"
+          @click.capture="handleRemoteCardsClickCapture"
+        >
           <RemoteDeviceCard
             v-for="device in deviceSnapshots"
             :key="device.deviceId"
@@ -3166,6 +3142,7 @@ onUnmounted(() => {
       v-if="profileScopeAvailable"
       class="profile-scope-block"
       @wheel="handleScopeChipsWheel"
+      @keydown="handleScopeChipsKeydown"
     >
     <div class="profile-scope-bar">
       <div

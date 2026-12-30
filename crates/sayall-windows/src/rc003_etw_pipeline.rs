@@ -90,6 +90,9 @@ fn etw_button_for_usage(usage: u16, requested: bool) -> Option<RemoteButton> {
 /// 过渡后），ETW 全被跳过，方向/OK/主页/菜单/TV 全死。
 const RAW_KEYBOARD_LIVENESS: Duration = Duration::from_millis(1000);
 
+/// Raw Input 边沿与 ETW 边沿关联窗口：Raw 先到、ETW 经服务中继约 100–300ms 后到。
+const RAW_ETW_ATTRIBUTION_WINDOW: Duration = Duration::from_millis(800);
+
 fn raw_keyboard_liveness_for(
     snapshot: &RawInputSnapshot,
     device: Option<&str>,
@@ -202,6 +205,16 @@ pub(crate) fn address_bytes_from_u64(address: u64) -> [u8; 6] {
     [be[7], be[6], be[5], be[4], be[3], be[2]]
 }
 
+/// Raw Input 设备 token（12 位显示序十六进制）→ 与 BthPort 地址比较的 6 字节 LE。
+fn address_bytes_from_token(token: &str) -> Option<[u8; 6]> {
+    let text = token.trim();
+    if text.len() != 12 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let value = u64::from_str_radix(text, 16).ok()?;
+    Some(address_bytes_from_u64(value))
+}
+
 /// 生产地址来源（Phase 3）：环境变量（门禁）优先，否则用应用已连接的遥控器
 /// 地址集合（`remote_target`，随 BLE 会话发布/清除）。动态求值——BLE 会话
 /// 通常晚于管线线程就绪。
@@ -233,13 +246,38 @@ struct BindingSet {
     states: BTreeMap<u16, BindingState>,
     /// 连接句柄 → 对端地址（LE 6 字节），来自 ConnectionComplete。
     addresses: BTreeMap<u16, [u8; 6]>,
+    /// 连接早于 ETW 会话建立且多支候选无法从 Discovery 推断地址时，用同一次
+    /// 物理按压的 Raw Input 精确 token 绑定（小米多遥控器，对齐 Chromecast）。
+    inferred_tokens: BTreeMap<u16, String>,
 }
 
 impl BindingSet {
     fn token_for(&self, connection: u16) -> Option<String> {
-        self.addresses.get(&connection).map(|address| {
-            crate::remote_target::address_token(crate::bthport_etw::address_u64(address))
-        })
+        if let Some(address) = self.addresses.get(&connection) {
+            return Some(crate::remote_target::address_token(
+                crate::bthport_etw::address_u64(address),
+            ));
+        }
+        self.inferred_tokens.get(&connection).cloned()
+    }
+
+    /// 用 Raw Input 已归因的设备 token 绑定连接；token 必须是当前预期的小米地址，
+    /// 且同一 token 只保留给一个连接（防止两支遥控器共用同一映射）。
+    fn bind_raw_token(&mut self, connection: u16, token: &str, expected: &[[u8; 6]]) -> bool {
+        let Some(address) = address_bytes_from_token(token) else {
+            return false;
+        };
+        if !expected.contains(&address) {
+            return false;
+        }
+        if let Some(known) = self.addresses.get(&connection) {
+            return *known == address;
+        }
+        let normalized = token.trim().to_ascii_lowercase();
+        self.inferred_tokens
+            .retain(|candidate, existing| *candidate == connection || *existing != normalized);
+        self.inferred_tokens.insert(connection, normalized);
+        true
     }
 
     fn is_bound(&self, connection: u16) -> bool {
@@ -256,6 +294,20 @@ impl BindingSet {
 
     fn is_dispatch_ready(&self) -> bool {
         self.states.values().any(|state| state.is_dispatch_ready())
+    }
+
+    /// 多支小米同时在线时，每个预期地址都必须已绑定到带精确 token 的连接。
+    /// 任一连接尚未归属就不得接管 ETW / 触发 D2 改绑：否则改绑后 Raw Input
+    /// 静默，该连接既不能靠 Raw 归因，也不能落全局通道（会套错另一支的映射）。
+    fn all_expected_connections_attributed(&self, expected: &[[u8; 6]]) -> bool {
+        expected.iter().all(|address| {
+            let token =
+                crate::remote_target::address_token(crate::bthport_etw::address_u64(address));
+            self.states.iter().any(|(connection, state)| {
+                state.bound_handle() == Some(*connection)
+                    && self.token_for(*connection).as_deref() == Some(token.as_str())
+            })
+        })
     }
 
     fn epoch(&self) -> u64 {
@@ -293,6 +345,7 @@ impl BindingSet {
         expected: &[[u8; 6]],
     ) {
         self.addresses.insert(connection, *address);
+        self.inferred_tokens.remove(&connection);
         if expected.iter().any(|candidate| candidate == address) {
             self.states
                 .entry(connection)
@@ -316,6 +369,7 @@ impl BindingSet {
     fn forget_connection(&mut self, connection: u16) -> Option<(Vec<KeyEdge>, Option<String>)> {
         let token = self.token_for(connection);
         self.addresses.remove(&connection);
+        self.inferred_tokens.remove(&connection);
         let mut state = self.states.remove(&connection)?;
         if state.bound_handle() != Some(connection) {
             return None;
@@ -1059,7 +1113,36 @@ fn run_pipeline(
                 let edges = binding.observe_notification(connection, truncated, &usages);
                 if let Some(edges) = edges {
                     let owner_is_etw = owner.current() == ThreeKeyOwner::Etw;
-                    let device = binding.token_for(connection);
+                    let mut device = binding.token_for(connection);
+                    if !edges.is_empty() {
+                        let expected = current_expected_addresses();
+                        for edge in &edges {
+                            let Some(button) = etw_button_for_usage(edge.usage, ordinary_requested)
+                            else {
+                                continue;
+                            };
+                            if let Some(known) = device.as_deref() {
+                                // 已绑定设备：只消费自己的 Raw 边沿，不抢别的设备令牌。
+                                let _ = crate::raw_input::consume_recent_remote_edge_for(
+                                    known,
+                                    button,
+                                    edge.down,
+                                    RAW_ETW_ATTRIBUTION_WINDOW,
+                                );
+                            } else if let Some(token) = crate::raw_input::take_recent_remote_edge(
+                                button,
+                                edge.down,
+                                RAW_ETW_ATTRIBUTION_WINDOW,
+                            ) {
+                                if binding.bind_raw_token(connection, &token, &expected) {
+                                    crate::ble::gatt_note(format!(
+                                        "three_key_etw action=bind conn={connection} source=hid"
+                                    ));
+                                    device = Some(token.trim().to_ascii_lowercase());
+                                }
+                            }
+                        }
+                    }
                     send_edges(
                         &edges,
                         &engine,
@@ -1394,9 +1477,14 @@ fn run_pipeline(
         // §5.10 owner 选举（意图 = 全按键开关；ETW 就绪才接管）。
         // `etw_ready` 每拍按"可信拍数 + 绑定状态 + 心跳新鲜度"实时计算：绑定常
         // 发生在两次心跳之间，只在 Trusted 事件里重算会永远错过这次交接（真机门禁实测）。
+        // 多支小米：全部预期连接都拿到精确设备 token 后才允许接管，避免 D2 改绑
+        // 后未归属连接既无 Raw Input 又只能被跳过。
+        let expected_now = current_expected_addresses();
+        let attribution_ready = multi_remote_attribution_ready(&binding, &expected_now);
         etw_ready = trusted_runs >= TRUSTED_RUNS_TO_RECOVER
             && trusted_stats_fresh(last_trusted_at, now)
-            && binding.is_dispatch_ready();
+            && binding.is_dispatch_ready()
+            && attribution_ready;
         let intent_on = intent.load(Ordering::Relaxed);
         if let Some(transition) = owner.update(intent_on, true, etw_ready, binding.epoch()) {
             if transition.to != ThreeKeyOwner::Etw {
@@ -1433,6 +1521,14 @@ fn run_pipeline(
     publish_d2_rebind_allowed(&d2_rebind_allowed, ThreeKeyOwner::Disabled, false);
 }
 
+fn etw_device_missing_in_multi_remote(device: Option<&str>, expected_count: usize) -> bool {
+    device.is_none() && expected_count > 1
+}
+
+fn multi_remote_attribution_ready(binding: &BindingSet, expected: &[[u8; 6]]) -> bool {
+    expected.len() <= 1 || binding.all_expected_connections_attributed(expected)
+}
+
 /// 把绑定边沿送入映射引擎；8 个原生效果键先过 [`OrdinaryGate`]。
 /// 多遥控器（2026-12-24）：`device` 为来源设备的 BLE 地址 token（None = 旧默认通道）。
 #[allow(clippy::too_many_arguments)]
@@ -1446,6 +1542,17 @@ fn send_edges(
     device: Option<&str>,
 ) {
     if !source_ready {
+        return;
+    }
+    // 多支小米同时在线且该连接尚未精确归属：不得落入无设备通道套用全局映射
+    // （会把一支遥控器的动作执行到另一支上）。等待 Raw Input 边沿证据绑定 token。
+    if etw_device_missing_in_multi_remote(device, current_expected_addresses().len()) {
+        if !edges.is_empty() {
+            crate::ble::gatt_note(format!(
+                "three_key_etw action=skip reason=no_device_token edges={}",
+                edges.len()
+            ));
+        }
         return;
     }
     let at = Instant::now();
@@ -1620,6 +1727,9 @@ fn send_release_edges(
     ordinary_requested: bool,
     device: Option<&str>,
 ) {
+    if etw_device_missing_in_multi_remote(device, current_expected_addresses().len()) {
+        return;
+    }
     let at = Instant::now();
     for edge in edges {
         if edge.down {
@@ -2410,6 +2520,75 @@ mod tests {
         // 真地址到达后恢复正常 token。
         set.observe_connection_complete(0x0200, &xiaomi, &[chromecast, xiaomi]);
         assert_eq!(set.token_for(0x0200).as_deref(), Some("c05d39c2d9db"));
+    }
+
+    /// 多支小米同时在线、连接早于 ETW 会话建立（无 ConnectionComplete）时，
+    /// Discovery 不猜 token；随后同一次按压的 Raw Input 精确 token 必须能把该
+    /// 连接绑定到自己的设备，且不支持把同一 token 分给两个连接。
+    #[test]
+    fn binding_set_binds_multi_xiaomi_connection_from_raw_input_token() {
+        let mut set = BindingSet::default();
+        let expected = [
+            address_bytes_from_u64(0x00C0_5D39_C2D9_DBu64),
+            address_bytes_from_u64(0x00E8_5540_B1B7_6Bu64),
+        ];
+        set.observe_discovery(0x0200, &expected, true);
+        set.observe_discovery(0x0300, &expected, true);
+        assert_eq!(set.token_for(0x0200), None);
+        assert_eq!(set.token_for(0x0300), None);
+
+        assert!(!set.bind_raw_token(0x0200, "001122334455", &expected));
+        assert!(set.bind_raw_token(0x0200, "c05d39c2d9db", &expected));
+        assert_eq!(set.token_for(0x0200).as_deref(), Some("c05d39c2d9db"));
+        assert_eq!(
+            set.token_for(0x0300),
+            None,
+            "另一支不得共享已被占用的 token"
+        );
+        assert!(set.bind_raw_token(0x0300, "E85540B1B76B", &expected));
+        assert_eq!(set.token_for(0x0300).as_deref(), Some("e85540b1b76b"));
+
+        // 重绑同一 token 到新连接：旧连接失去该 token，不会两路共用同一映射。
+        assert!(set.bind_raw_token(0x0400, "c05d39c2d9db", &expected));
+        assert_eq!(set.token_for(0x0400).as_deref(), Some("c05d39c2d9db"));
+        assert_eq!(set.token_for(0x0200), None);
+
+        // 真实地址到达后覆盖推断值；断开只清该连接。
+        set.observe_connection_complete(0x0400, &expected[0], &expected);
+        assert_eq!(set.token_for(0x0400).as_deref(), Some("c05d39c2d9db"));
+        set.forget_connection(0x0400);
+        assert_eq!(set.token_for(0x0400), None);
+    }
+
+    #[test]
+    fn unattributed_etw_edges_are_skipped_only_when_multiple_remotes_expected() {
+        assert!(!etw_device_missing_in_multi_remote(None, 0));
+        assert!(!etw_device_missing_in_multi_remote(None, 1));
+        assert!(etw_device_missing_in_multi_remote(None, 2));
+        assert!(!etw_device_missing_in_multi_remote(Some("c05d39c2d9db"), 2));
+    }
+
+    #[test]
+    fn multi_remote_etw_takeover_waits_until_every_expected_connection_is_attributed() {
+        let mut set = BindingSet::default();
+        let expected = [
+            address_bytes_from_u64(0x00C0_5D39_C2D9_DBu64),
+            address_bytes_from_u64(0x00E8_5540_B1B7_6Bu64),
+        ];
+        assert!(multi_remote_attribution_ready(&set, &expected[..1]));
+        assert!(!multi_remote_attribution_ready(&set, &expected));
+
+        set.observe_discovery(0x0200, &expected, true);
+        set.observe_discovery(0x0300, &expected, true);
+        assert!(!multi_remote_attribution_ready(&set, &expected));
+
+        assert!(set.bind_raw_token(0x0200, "c05d39c2d9db", &expected));
+        assert!(
+            !multi_remote_attribution_ready(&set, &expected),
+            "只归属一支时仍不得接管（D2 改绑会让另一支改绑后无法归因）"
+        );
+        assert!(set.bind_raw_token(0x0300, "e85540b1b76b", &expected));
+        assert!(multi_remote_attribution_ready(&set, &expected));
     }
 
     /// 多遥控器：已知非目标连接的发现/通知不绑定、不派发（防误绑）。

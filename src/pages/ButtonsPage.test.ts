@@ -887,12 +887,13 @@ describe("buttons mapping page", () => {
       const match = card.attributes("style")?.match(/top:\s*([\d.]+)px/);
       return Number(match?.[1]);
     };
-    // 首行中心 45.6 − 卡高 72/2 = 9.6；语音卡在右列第 5 行（45.6 + 76×4 − 36 = 313.6）。
-    expect(topOf("上键")).toBeCloseTo(9.6, 1);
-    expect(topOf("确定键")).toBeCloseTo(9.6, 1);
-    expect(topOf("音量 −")).toBeCloseTo(237.6, 1);
-    expect(voiceCard.attributes("style")).toContain("313.6px");
-    expect(topOf("静音键")).toBeCloseTo(389.6, 1);
+    // 首行中心 37.0 − 卡高 72/2 = 1.0（顶部留白参考小米遥控器页）；
+    // 语音卡在右列第 5 行（37.0 + 76×4 − 36 = 305.0）。
+    expect(topOf("上键")).toBeCloseTo(1.0, 1);
+    expect(topOf("确定键")).toBeCloseTo(1.0, 1);
+    expect(topOf("音量 −")).toBeCloseTo(229.0, 1);
+    expect(voiceCard.attributes("style")).toContain("305px");
+    expect(topOf("静音键")).toBeCloseTo(381.0, 1);
     // 对齐 Mac laneOffset：只有确定键（第 8 条连线）右列走线上抬 14px，语音卡连线不上抬。
     const paths = wrapper.findAll(".mapping-connections path");
     expect(paths).toHaveLength(15);
@@ -3125,6 +3126,73 @@ describe("按键页头部：遥控器卡片行（对齐 Mac remoteDeviceSelector
     await flushPromises();
     const refreshed = page.findAll(".mapping-header .remote-device-card");
     expect(refreshed[1].classes()).toContain("current");
+    page.unmount();
+  });
+
+  it("设备卡片行：滚轮与左右方向键横向滚动，拖动后不误切设备", async () => {
+    vi.mocked(getRemoteDevicesSnapshot).mockResolvedValue([
+      remoteSnapshot("remote-1", "rc001", { remoteName: "MI RC 1" }, true),
+      remoteSnapshot("remote-2", "rc003", { remoteName: "MI RC 2" }, false),
+      remoteSnapshot("remote-3", "chromecast", { remoteName: "Chromecast Remote" }, false),
+      remoteSnapshot("remote-4", "rc003", { remoteName: "MI RC 4" }, false),
+    ]);
+    const page = await mountPage();
+    await waitForCards(page, 4);
+    const row = page.get(".remote-card-row");
+    const el = row.element as HTMLElement;
+    Object.defineProperty(el, "clientWidth", { configurable: true, value: 300 });
+    Object.defineProperty(el, "scrollWidth", { configurable: true, value: 900 });
+    let scrollLeft = 0;
+    Object.defineProperty(el, "scrollLeft", {
+      configurable: true,
+      get: () => scrollLeft,
+      set: (value: number) => {
+        scrollLeft = value;
+      },
+    });
+
+    const wheel = new WheelEvent("wheel", { deltaY: 90, bubbles: true, cancelable: true });
+    el.dispatchEvent(wheel);
+    expect(wheel.defaultPrevented).toBe(true);
+    expect(scrollLeft).toBe(90);
+
+    const right = new KeyboardEvent("keydown", {
+      key: "ArrowRight",
+      bubbles: true,
+      cancelable: true,
+    });
+    el.dispatchEvent(right);
+    expect(right.defaultPrevented).toBe(true);
+    expect(scrollLeft).toBe(90 + 160);
+
+    const left = new KeyboardEvent("keydown", {
+      key: "ArrowLeft",
+      bubbles: true,
+      cancelable: true,
+    });
+    el.dispatchEvent(left);
+    expect(left.defaultPrevented).toBe(true);
+    expect(scrollLeft).toBe(90);
+
+    const setCapture = vi.fn();
+    const releaseCapture = vi.fn();
+    Object.defineProperty(el, "setPointerCapture", { configurable: true, value: setCapture });
+    Object.defineProperty(el, "releasePointerCapture", {
+      configurable: true,
+      value: releaseCapture,
+    });
+    el.dispatchEvent(new MouseEvent("pointerdown", { clientX: 300, button: 0, bubbles: true }));
+    el.dispatchEvent(new MouseEvent("pointermove", { clientX: 180, bubbles: true }));
+    expect(scrollLeft).toBe(210);
+    expect(el.classList.contains("is-dragging")).toBe(true);
+    el.dispatchEvent(new MouseEvent("pointerup", { clientX: 180, bubbles: true }));
+    expect(el.classList.contains("is-dragging")).toBe(false);
+    expect(setCapture).toHaveBeenCalledTimes(1);
+    expect(releaseCapture).toHaveBeenCalledTimes(1);
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    el.firstElementChild?.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    expect(vi.mocked(setActiveRemoteDevice)).not.toHaveBeenCalled();
     page.unmount();
   });
 

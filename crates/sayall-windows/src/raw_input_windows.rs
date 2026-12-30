@@ -2,12 +2,12 @@ use crate::button_mapping::EngineMessage;
 use crate::chromecast::CastKeyTracker;
 use crate::key_gate;
 use crate::raw_input::{
-    decode_report_usages, normalize_device_path, parse_raw_hid_body, DevicePathError, InputSource,
-    RawInputPhase, RawInputSnapshot, RawKeyboardEvent,
+    button_for_usage, decode_report_usages, normalize_device_path, parse_raw_hid_body,
+    DevicePathError, InputSource, RawInputPhase, RawInputSnapshot, RawKeyboardEvent, RemoteButton,
 };
 use crate::PlatformError;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
@@ -274,6 +274,10 @@ struct ListenerContext {
     last_scan: Option<RawInputScanSignature>,
     /// 多 Chromecast：按设备 token 独立维护 HID 报告边沿解码状态。
     cast_keys: BTreeMap<String, CastKeyTracker>,
+    /// 多小米（RC003）：按设备记录最近一次键盘按下时刻，过滤自动重复沿。
+    xiaomi_keyboard_down: BTreeMap<String, BTreeMap<RemoteButton, Instant>>,
+    /// 多小米：按设备记录上一份 HID usage 集合，用于计算按下/松开沿。
+    xiaomi_hid_usages: BTreeMap<String, BTreeSet<u16>>,
 }
 
 fn voice_f5_wake_edge(was_pressed: bool, is_pressed: bool) -> bool {
@@ -464,6 +468,8 @@ fn run_listener(
             last_report_at: None,
             last_scan: Some(scan.signature()),
             cast_keys: BTreeMap::new(),
+            xiaomi_keyboard_down: BTreeMap::new(),
+            xiaomi_hid_usages: BTreeMap::new(),
         });
     });
     // 每次监听器启动重置"目标兜底路径"的日志标记（2026-10-13）。
@@ -1096,6 +1102,43 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
             }
             // 设备已归因的键盘事件交给引擎（additive：普通键的映射投递
             // 只走本通道，钩子不再按 VK 吞键）。
+            if let Some(token) = device.as_deref().filter(|_| !is_chromecast_device) {
+                if let Some(button) = event.button() {
+                    if event.is_pressed() {
+                        let repeats = context
+                            .xiaomi_keyboard_down
+                            .get(token)
+                            .and_then(|pressed| pressed.get(&button))
+                            .is_some_and(|at| {
+                                now.saturating_duration_since(*at) < Duration::from_secs(1)
+                            });
+                        if repeats {
+                            if let Some(pressed) = context
+                                .xiaomi_keyboard_down
+                                .get_mut(token)
+                                .and_then(|pressed| pressed.get_mut(&button))
+                            {
+                                *pressed = now;
+                            }
+                        } else {
+                            context
+                                .xiaomi_keyboard_down
+                                .entry(token.to_owned())
+                                .or_default()
+                                .insert(button, now);
+                            crate::raw_input::note_recent_remote_edge(token, button, true, now);
+                        }
+                    } else {
+                        let was_down = context
+                            .xiaomi_keyboard_down
+                            .get_mut(token)
+                            .is_some_and(|pressed| pressed.remove(&button).is_some());
+                        if was_down {
+                            crate::raw_input::note_recent_remote_edge(token, button, false, now);
+                        }
+                    }
+                }
+            }
             match device {
                 Some(device) => {
                     let _ = context.engine.send(EngineMessage::KeyboardFrom {
@@ -1148,6 +1191,22 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
                     continue;
                 }
                 let usages = decode_report_usages(report).map_err(|error| error.to_string())?;
+                if let Some(token) = device.as_deref().filter(|_| !is_chromecast_device) {
+                    let previous = context
+                        .xiaomi_hid_usages
+                        .insert(token.to_owned(), usages.clone())
+                        .unwrap_or_default();
+                    for usage in previous.difference(&usages) {
+                        if let Some(button) = button_for_usage(*usage) {
+                            crate::raw_input::note_recent_remote_edge(token, button, false, now);
+                        }
+                    }
+                    for usage in usages.difference(&previous) {
+                        if let Some(button) = button_for_usage(*usage) {
+                            crate::raw_input::note_recent_remote_edge(token, button, true, now);
+                        }
+                    }
+                }
                 match &device {
                     Some(device) => {
                         let _ = context.engine.send(EngineMessage::HidUsagesFrom {

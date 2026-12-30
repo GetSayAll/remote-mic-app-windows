@@ -66,6 +66,22 @@ describe("按键页结构与样式同步", () => {
     expect(styles).toContain(".scope-chips.is-dragging .scope-chip");
   });
 
+  it("设备卡片行与键位方案胶囊行一样单行横向滚动、隐藏滚动条并支持拖拽/方向键/滚轮", () => {
+    const rule = styles.match(/(?:^|\n)\.remote-card-row\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(rule).toContain("flex-wrap: nowrap");
+    expect(rule).toContain("overflow-x: auto");
+    expect(rule).toContain("overflow-y: hidden");
+    expect(rule).toContain("scrollbar-width: none");
+    expect(rule).toContain("justify-content: flex-start");
+    expect(pageSource).toContain('@wheel="handleRemoteCardsWheel"');
+    expect(pageSource).toContain('@keydown="handleRemoteCardsKeydown"');
+    expect(pageSource).toContain('@pointerdown="startRemoteCardsDrag"');
+    expect(pageSource).toContain('@click.capture="handleRemoteCardsClickCapture"');
+    expect(pageSource).toContain('@keydown="handleScopeChipsKeydown"');
+    expect(styles).toContain(".remote-card-row::-webkit-scrollbar { display: none; }");
+    expect(styles).toContain(".remote-card-row.is-dragging .remote-device-card");
+  });
+
   it("画布纵向压缩后键位方案提示显示时 TV 卡在 800 高窗口内完整可见", () => {
     expect(pageSource).toContain("const CARD_GAP_EXTRA = 2;");
     expect(pageSource).toContain("const CARD_CENTER_OFFSET = 1;");

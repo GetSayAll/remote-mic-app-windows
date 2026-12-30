@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
@@ -246,6 +247,85 @@ impl RawKeyboardEvent {
     pub fn button(self) -> Option<RemoteButton> {
         button_for_keyboard(self.virtual_key, self.make_code)
     }
+}
+
+const RECENT_REMOTE_EDGE_RETENTION: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone)]
+struct RecentRemoteEdge {
+    device: String,
+    button: RemoteButton,
+    is_pressed: bool,
+    at: Instant,
+}
+
+static RECENT_REMOTE_EDGES: Mutex<Vec<RecentRemoteEdge>> = Mutex::new(Vec::new());
+
+fn remote_edge_store() -> std::sync::MutexGuard<'static, Vec<RecentRemoteEdge>> {
+    RECENT_REMOTE_EDGES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn prune_recent_remote_edges(edges: &mut Vec<RecentRemoteEdge>, now: Instant) {
+    edges.retain(|item| now.saturating_duration_since(item.at) < RECENT_REMOTE_EDGE_RETENTION);
+}
+
+/// 记录一条已精确归因（带 BLE 地址 token）的 Raw Input 小米按键边沿，供 RC003
+/// ETW 连接按同一次物理按压反查设备身份（与 Chromecast 的 Raw↔ETW 关联同法）。
+/// 同设备同键同沿只保留最新一条，避免按键自动重复留下陈旧令牌。
+pub fn note_recent_remote_edge(device: &str, button: RemoteButton, is_pressed: bool, at: Instant) {
+    let mut edges = remote_edge_store();
+    prune_recent_remote_edges(&mut edges, at);
+    edges.retain(|item| {
+        !(item.device == device && item.button == button && item.is_pressed == is_pressed)
+    });
+    edges.push(RecentRemoteEdge {
+        device: device.to_owned(),
+        button,
+        is_pressed,
+        at,
+    });
+}
+
+/// ETW 边沿匹配最近一条未消费的 Raw 边沿（同键、同按下/松开沿），返回设备 token。
+/// 一压一取，避免多条物理按压共享令牌。
+pub fn take_recent_remote_edge(
+    button: RemoteButton,
+    is_pressed: bool,
+    within: Duration,
+) -> Option<String> {
+    let now = Instant::now();
+    let mut edges = remote_edge_store();
+    prune_recent_remote_edges(&mut edges, now);
+    let index = edges.iter().position(|item| {
+        item.button == button
+            && item.is_pressed == is_pressed
+            && now.saturating_duration_since(item.at) <= within
+    })?;
+    Some(edges.remove(index).device)
+}
+
+/// 已绑定设备（token 已知）消费掉自己那条 Raw 边沿，避免旧边沿留给其它未绑定连接误用。
+pub fn consume_recent_remote_edge_for(
+    device: &str,
+    button: RemoteButton,
+    is_pressed: bool,
+    within: Duration,
+) -> bool {
+    let now = Instant::now();
+    let mut edges = remote_edge_store();
+    prune_recent_remote_edges(&mut edges, now);
+    let Some(index) = edges.iter().position(|item| {
+        item.device == device
+            && item.button == button
+            && item.is_pressed == is_pressed
+            && now.saturating_duration_since(item.at) <= within
+    }) else {
+        return false;
+    };
+    edges.remove(index);
+    true
 }
 
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
@@ -1676,6 +1756,66 @@ mod tests {
                 .get("c05d39c2d9db")
                 .copied(),
             Some(t0)
+        );
+    }
+
+    #[test]
+    fn recent_remote_edges_match_one_to_one_by_button_and_edge() {
+        let now = Instant::now();
+        let device_a = "c05d39c2d9db";
+        let device_b = "e85540b1b76b";
+        note_recent_remote_edge(device_a, RemoteButton::Home, true, now);
+        note_recent_remote_edge(device_b, RemoteButton::Home, true, now);
+        assert_eq!(
+            take_recent_remote_edge(RemoteButton::Home, true, Duration::from_millis(800)),
+            Some(device_a.to_owned())
+        );
+        assert_eq!(
+            take_recent_remote_edge(RemoteButton::Home, true, Duration::from_millis(800)),
+            Some(device_b.to_owned())
+        );
+        assert_eq!(
+            take_recent_remote_edge(RemoteButton::Home, true, Duration::from_millis(800)),
+            None,
+            "一压一取：令牌不会重复发给多条 ETW 边沿"
+        );
+
+        // 已绑定设备只消费自己那条；别的设备令牌继续留给未绑定连接。
+        note_recent_remote_edge(device_a, RemoteButton::Back, true, now);
+        note_recent_remote_edge(device_b, RemoteButton::Back, true, now);
+        assert!(consume_recent_remote_edge_for(
+            device_a,
+            RemoteButton::Back,
+            true,
+            Duration::from_millis(800)
+        ));
+        assert_eq!(
+            take_recent_remote_edge(RemoteButton::Back, true, Duration::from_millis(800)),
+            Some(device_b.to_owned())
+        );
+
+        // 超出窗口的旧边沿不再匹配，并在下一次操作时被清理。
+        let stale = Instant::now() - Duration::from_secs(3);
+        note_recent_remote_edge(device_a, RemoteButton::Up, true, stale);
+        assert_eq!(
+            take_recent_remote_edge(RemoteButton::Up, true, Duration::from_millis(800)),
+            None
+        );
+    }
+
+    #[test]
+    fn recent_remote_edge_note_collapses_repeated_down_for_same_device() {
+        let now = Instant::now();
+        let device = "c05d39c2d9db";
+        note_recent_remote_edge(device, RemoteButton::Up, true, now);
+        note_recent_remote_edge(device, RemoteButton::Up, true, now + Duration::from_secs(1));
+        assert_eq!(
+            take_recent_remote_edge(RemoteButton::Up, true, Duration::from_millis(800)),
+            Some(device.to_owned())
+        );
+        assert_eq!(
+            take_recent_remote_edge(RemoteButton::Up, true, Duration::from_millis(800)),
+            None
         );
     }
 }
