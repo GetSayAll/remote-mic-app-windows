@@ -2,6 +2,8 @@
 
 ## 正式版更新灰度放量（对齐 Mac Sparkle phased rollout，2026-12-29）
 
+- [x] 正式版手动发现的更新在同进程、同通道、同版本的后台复查后仍可安装。切换通道、撤回、换版或取走安装候选时清除记录。
+- [x] 灰度间隔使用独立数值变量，清单回读校验整数类型，Rust 测试调用 pwsh 生成清单后用 Tauri 解析。
 - [x] 发布清单：`generate-updater-manifest.ps1` 新增 `-PhasedRolloutInterval`（默认 `86400` 秒，取值 `0` 或 1–9007199254740991；`0` 不写入字段 = 立即全量），`latest.json` 写入可选字段 `phased_rollout_interval` 并做 round-trip 自检；`windows-release.yml` 强制版本 Tag ref，按「dispatch 输入 > annotated tag 注释 `Phased-Rollout-Interval: <秒>` > 默认 `86400`」解析组间隔（打 tag 自动触发，紧急全量在 tag 注释里写 `Phased-Rollout-Interval: 0`）。
 - [x] 客户端：`check_app_update` 新增 `userInitiated` 参数（前端手动检查传 `true`）；正式版后台检查（启动/每日自动、设置页信息查询）按本地随机标识（`<app_config>/update-rollout.json`，不上传）+ 候选版本哈希分 7 组，`可见时间 = pub_date + 组号 × 间隔`，未到时间返回“已是最新”并写 `updater.check.rollout.deferred`；手动检查绕过（`rollout.bypass reason=user_initiated`）；预览通道不参与（`reason=preview_channel`）；字段缺失/0/非法值 fail-open 立即放行。
 - [x] 官网私有仓 `prepare-windows-update-feeds.mjs`：校验 `phased_rollout_interval` 为正整数 JS 安全整数，否则拒绝发布；合法值原样透传到 stable/preview 清单。
