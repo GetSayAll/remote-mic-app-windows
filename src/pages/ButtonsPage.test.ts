@@ -3371,6 +3371,30 @@ describe("按键页头部：遥控器卡片行（对齐 Mac remoteDeviceSelector
     page.unmount();
   });
 
+  it("未连接的卡片排在已连接卡片最后（对齐 Mac 卡片行）", async () => {
+    vi.mocked(getRemoteDevicesSnapshot).mockResolvedValue([
+      remoteSnapshot(
+        "id-cast-offline",
+        "chromecast",
+        { phase: "disconnected", remoteName: "Alpha" },
+        false,
+      ),
+      remoteSnapshot("id-cast-online", "chromecast", { phase: "ready", remoteName: "Zeta" }, false),
+      remoteSnapshot("id-rc001", "rc001", { phase: "ready", remoteName: "MI RC" }, true),
+    ]);
+    const page = await mountPage();
+    await waitForCards(page, 3);
+    const cards = page.findAll(".mapping-header .remote-device-card");
+    expect(cards.map((card) => card.find(".remote-device-system").text())).toEqual([
+      "MI RC",
+      "Zeta",
+      "Alpha",
+    ]);
+    expect(cards[1].text()).not.toContain("未连接");
+    expect(cards[2].text()).toContain("未连接");
+    page.unmount();
+  });
+
   it("仅移动端已连接时空状态卡显示移动端已连接，按钮改为连接实体遥控器", async () => {
     const offline = {
       ...runtime,

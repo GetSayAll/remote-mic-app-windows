@@ -179,6 +179,11 @@ export function compareRemoteDevicesForCards(
   left: RemoteDeviceSnapshot,
   right: RemoteDeviceSnapshot,
 ): number {
+  // 未连接（离线）的卡片排在已连接/正在连接的卡片之后（对齐 Mac 卡片行）。
+  const leftOnline = isOnlineConnectionPhase(left.connection.phase);
+  const rightOnline = isOnlineConnectionPhase(right.connection.phase);
+  if (leftOnline !== rightOnline) return leftOnline ? -1 : 1;
+
   const familyOrder =
     cardFamilyOrder(left.connection.remoteModel) -
     cardFamilyOrder(right.connection.remoteModel);
