@@ -1052,6 +1052,66 @@ fn should_drop_self_topmost(target: &str) -> bool {
     target != "sayall"
 }
 
+/// 按键方案打开无线麦自身后，用一个无副作用的本机按键认领前台输入归属。
+///
+/// Windows 前台锁仍把「最后输入」记在打开前的应用（实测网易云音乐在前台时，
+/// 仅靠 AttachThreadInput + SetForegroundWindow 把无线麦置前后，鼠标扫回网易云
+/// 没有点击，网易云仍能重新置前）；由本进程向前台的自有窗口注入一次 F24 按键后，
+/// 与用户在无线麦窗口内点击一次等效，旧应用无法再抢回前台。
+#[cfg(windows)]
+fn claim_self_foreground_input() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
+        VK_F24,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+
+    let foreground = unsafe { GetForegroundWindow() };
+    let mut pid = 0u32;
+    if !foreground.0.is_null() {
+        unsafe { GetWindowThreadProcessId(foreground, Some(&mut pid)) };
+    }
+    if pid != std::process::id() {
+        crate::ble::gatt_note(
+            "app_launcher action=claim_foreground_input key=F24 terminal_result=skipped reason=foreground_not_self"
+                .to_owned(),
+        );
+        return;
+    }
+    let key_down = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_F24,
+                wScan: 0,
+                dwFlags: KEYBD_EVENT_FLAGS(0),
+                time: 0,
+                dwExtraInfo: crate::send_input::SAYALL_INJECTED_EXTRA_INFO,
+            },
+        },
+    };
+    let key_up = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_F24,
+                wScan: 0,
+                dwFlags: KEYBD_EVENT_FLAGS(KEYEVENTF_KEYUP.0),
+                time: 0,
+                dwExtraInfo: crate::send_input::SAYALL_INJECTED_EXTRA_INFO,
+            },
+        },
+    };
+    let sent = unsafe { SendInput(&[key_down, key_up], std::mem::size_of::<INPUT>() as i32) };
+    crate::ble::gatt_note(format!(
+        "app_launcher action=claim_foreground_input key=F24 terminal_result={} sent={sent}",
+        if sent == 2 { "passed" } else { "failed" }
+    ));
+}
+
+#[cfg(not(windows))]
+fn claim_self_foreground_input() {}
+
 /// 激活已运行的应用窗口；未运行则启动。支持预设 id 与自定义路径。
 /// 自定义 .exe：按文件名探测已运行实例后直接启动；
 /// 自定义 .lnk：先解析快捷方式（目标 exe/参数/工作目录），按解析结果
@@ -1094,7 +1154,10 @@ pub fn activate_or_launch(id: &str) -> Result<(), String> {
                 }
             }
             match activation {
-                RunningActivation::Activated(_) => return Ok(()),
+                RunningActivation::Activated(_) => {
+                    claim_self_foreground_input();
+                    return Ok(());
+                }
                 RunningActivation::ForegroundDenied => {
                     return Err("Windows 拒绝将无线麦窗口切换到前台".to_owned());
                 }
