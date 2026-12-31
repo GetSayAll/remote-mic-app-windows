@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "product": "windows",
-  "updatedAt": "2026-12-28",
+  "updatedAt": "2026-12-30",
   "entries": [
     {
       "id": "2026-11-24-windows-1-9-7",
@@ -242,6 +242,30 @@
         "en": "Windows 2.0.6 feature and stability updates."
       },
       "href": "https://github.com/GetSayAll/remote-mic-app-windows/releases/tag/v2.0.6"
+    },
+    {
+      "id": "2026-12-30-windows-2-0-7",
+      "order": 1,
+      "date": "2026-12-30",
+      "categories": [
+        "windows"
+      ],
+      "tag": {
+        "zh": "正式版",
+        "en": "Release"
+      },
+      "version": "2.0.7",
+      "channel": "release",
+      "featured": false,
+      "title": {
+        "zh": "Windows 2.0.7",
+        "en": "Windows 2.0.7"
+      },
+      "summary": {
+        "zh": "新增会员中心与 Plus 会员：支持登录邮箱账号、查看会员状态、使用微信或支付宝开通 Plus，以及兑换码兑换；开通后可在侧栏「会员」查看和管理当前权益。",
+        "en": "Windows 2.0.7 feature and stability updates."
+      },
+      "href": "https://github.com/GetSayAll/remote-mic-app-windows/releases/tag/v2.0.7"
     }
   ]
 }

@@ -19,6 +19,11 @@ use std::time::SystemTime;
 /// 应用诊断日志文件名前缀（默认 `sayall-diagnostic.log`；排查时
 /// `SAYALL_GATT_LOG` 覆盖为 `login-diagnostic-2.log`，一并收集）。
 const APP_LOG_PREFIXES: [&str; 2] = ["sayall-diagnostic", "login-diagnostic"];
+/// 私有注入构建的加密会话日志（`sayall-windows-app-…rmlog` /
+/// `sayall-windows-helper-…rmlog`）：2.0.x 官方包不再写明文 `sayall-diagnostic.log`，
+/// 只收明文 `.log` 会让诊断包里没有任何现行应用日志（2026-12-31 现场）。
+const ENCRYPTED_LOG_PREFIX: &str = "sayall-windows-";
+const ENCRYPTED_LOG_SUFFIX: &str = ".rmlog";
 /// 收集最近几份应用日志（当前文件 + 轮转备份）。
 const APP_LOG_KEEP: usize = 3;
 /// 服务侧日志白名单（与一键收集工具保持一致）。
@@ -70,8 +75,8 @@ pub(crate) fn bundle_file_name(stamp: &str) -> String {
     format!("sayall-diag-{stamp}.zip")
 }
 
-/// 从目录条目挑选应用日志：只保留 `.log` 且命中前缀，按修改时间倒序取最近
-/// `APP_LOG_KEEP` 份（当前文件与轮转文件同一规则）。
+/// 从目录条目挑选应用日志：由 [`app_log_entries`] 按文件名规则筛过后，按修改
+/// 时间倒序取最近 `APP_LOG_KEEP` 份（明文与加密会话日志同一规则）。
 pub(crate) fn pick_app_logs(mut entries: Vec<(PathBuf, SystemTime)>) -> Vec<PathBuf> {
     entries.sort_by(|a, b| b.1.cmp(&a.1));
     entries
@@ -79,6 +84,17 @@ pub(crate) fn pick_app_logs(mut entries: Vec<(PathBuf, SystemTime)>) -> Vec<Path
         .take(APP_LOG_KEEP)
         .map(|(path, _)| path)
         .collect()
+}
+
+/// 应用日志文件名判定：明文诊断日志（已知前缀 + `.log`），或私有注入构建的
+/// 加密会话日志（`sayall-windows-` 前缀 + `.rmlog`）。
+fn is_app_log_name(name: &str) -> bool {
+    let plaintext = name.ends_with(".log")
+        && APP_LOG_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix));
+    let encrypted = name.ends_with(ENCRYPTED_LOG_SUFFIX) && name.starts_with(ENCRYPTED_LOG_PREFIX);
+    plaintext || encrypted
 }
 
 fn app_log_entries(dir: &Path) -> Vec<(PathBuf, SystemTime)> {
@@ -95,11 +111,7 @@ fn app_log_entries(dir: &Path) -> Vec<(PathBuf, SystemTime)> {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("");
-        if !name.ends_with(".log")
-            || !APP_LOG_PREFIXES
-                .iter()
-                .any(|prefix| name.starts_with(prefix))
-        {
+        if !is_app_log_name(name) {
             continue;
         }
         let mtime = entry
@@ -304,7 +316,7 @@ mod tests {
         );
     }
 
-    /// 目录扫描只认 `.log` 且命中两个已知前缀的文件。
+    /// 目录扫描只认明文 `.log`（两个已知前缀）与私有构建 `sayall-windows-*.rmlog`。
     #[test]
     fn app_log_entries_filters_prefix_and_extension() {
         let dir = unique_dir("scan");
@@ -315,8 +327,28 @@ mod tests {
             b"rotated",
         );
         touch(&dir, "login-diagnostic-2.log", b"override");
+        touch(
+            &dir,
+            "sayall-windows-app-2026-12-31-session-4a19e71c.rmlog",
+            b"encrypted",
+        );
+        touch(
+            &dir,
+            "sayall-windows-helper-2026-12-31-session-1459a36e.rmlog",
+            b"encrypted",
+        );
         touch(&dir, "key-gate-watch.log", b"ignore");
         touch(&dir, "sayall-diagnostic.txt", b"ignore");
+        touch(
+            &dir,
+            "other-tool-2026-12-31-session-deadbeef.rmlog",
+            b"ignore",
+        );
+        touch(
+            &dir,
+            "sayall-windows-app-2026-12-31-session-4a19e71c.log",
+            b"ignore",
+        );
         let entries = app_log_entries(&dir);
         let mut names: Vec<String> = entries
             .iter()
@@ -329,6 +361,8 @@ mod tests {
                 "login-diagnostic-2.log",
                 "sayall-diagnostic-20260101T000000000Z-p1.log",
                 "sayall-diagnostic.log",
+                "sayall-windows-app-2026-12-31-session-4a19e71c.rmlog",
+                "sayall-windows-helper-2026-12-31-session-1459a36e.rmlog",
             ]
         );
         let _ = fs::remove_dir_all(&dir);
@@ -354,12 +388,17 @@ mod tests {
         let _ = fs::remove_dir_all(&second);
     }
 
-    /// 端到端：临时目录里的日志平铺进 zip，服务状态文件存在且大小计入总量。
+    /// 端到端：临时目录里的日志（含私有加密会话日志）平铺进 zip，服务状态文件存在且大小计入总量。
     #[test]
     fn build_bundle_writes_flat_zip_with_state() {
         let app = unique_dir("app");
         let svc = unique_dir("svc");
         touch(&app, "sayall-diagnostic.log", b"app-log");
+        touch(
+            &app,
+            "sayall-windows-app-2026-12-31-session-4a19e71c.rmlog",
+            b"enc-log",
+        );
         touch(&svc, "service.log", b"service-log");
         let out = unique_dir("out").join(bundle_file_name("20260101T000000000Z"));
         let input = BundleInput {
@@ -369,9 +408,12 @@ mod tests {
             out_zip: out.clone(),
         };
         let outcome = build_bundle(&input).expect("打包应成功");
-        assert_eq!(outcome.app_log_count, 1);
+        assert_eq!(outcome.app_log_count, 2);
         assert_eq!(outcome.service_log_count, 1);
-        assert!(outcome.total_bytes >= "app-log".len() as u64 + "service-log".len() as u64 + 5);
+        assert!(
+            outcome.total_bytes
+                >= "app-log".len() as u64 + "enc-log".len() as u64 + "service-log".len() as u64 + 5
+        );
 
         let file = fs::File::open(&out).expect("打开 zip");
         let mut archive = zip::ZipArchive::new(file).expect("解析 zip");
@@ -381,7 +423,12 @@ mod tests {
         names.sort();
         assert_eq!(
             names,
-            vec!["sayall-diagnostic.log", "service-state.txt", "service.log"]
+            vec![
+                "sayall-diagnostic.log",
+                "sayall-windows-app-2026-12-31-session-4a19e71c.rmlog",
+                "service-state.txt",
+                "service.log"
+            ]
         );
         let _ = fs::remove_dir_all(&app);
         let _ = fs::remove_dir_all(&svc);

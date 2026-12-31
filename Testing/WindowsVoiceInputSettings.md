@@ -68,10 +68,10 @@
    - 预期：点「保存」后该组合进入常用快捷键区（持久化到 `voice-custom-shortcuts.json`，重启后仍在）并可点 × 删除；「按住说话快捷键已设为 …」状态提示显示在常用语音快捷键面板正下方，而不是整步底部。
    - 预期：输入法开启「快捷键全局生效」且同快捷键含 `Ctrl+Shift` / `Alt+Shift`（如 `Ctrl+Shift+K`、`Alt+Shift+K`）时，录入仍能收到包含主键的完整组合；日志 `shortcut_capture action=edge` 包含全部按下/抬起边沿（录入开始会重装门控钩子到较新链位置）。
 8. 测试框长尾静音兜底：聚焦测试框，按住语音键说话后停顿约 1 秒再松开。
-   - 预期：即使输入法提前收音并以「已复制」收尾，识别文本也会自动粘贴上屏（外部应用与测试框一致）；日志出现 `voice_clipboard_fallback outcome=pasted target=external delivery=service|send_input|failed`（不记录文字内容）；直接上屏成功时不应重复粘贴。
+   - 预期：**不自动粘贴**（测试框与外部应用一致）：会话结束后若剪贴板出现文本，只按目标记一行 `voice_clipboard_fallback outcome=skipped target=test_box|external reason=auto_paste_disabled`（不记录文字内容），不补发 Ctrl+V；输入法直接上屏的文字正常留在测试框/目标应用，不出现重复上屏（见 `Bugs/2026-12-31-voice-clipboard-fallback-external-duplicate-paste.md`）。
 9. 测试框语音工具上屏（含 Alt 的语音快捷键，如 Vokie 默认右 Alt + V）：聚焦测试框，按住遥控器语音键说话后松开。
    - 预期：语音工具（Vokie 等）识别后粘贴进测试框；日志出现 `voice_alt_menu_cancel result=ok source=send_input|service_hold|virtual_hid key=left_alt|right_alt reason=own_webview_alt_menu_mode`（快捷键含 Alt 时轻点另一侧 Alt，不使用 Esc，避免触发 Vokie 的「取消转写」）；会话结束后在测试框内 Ctrl+V / Ctrl+A 仍可用；外部应用（如 Qoder）前台时不出现该日志且语音输入行为不变。
-   - 预期：语音输入工具 + 任意快捷键（单侧 Alt，或自定义含 Alt 组合）**不出现** `voice_alt_menu_cancel`（源为 `broker_alt` / `service_hold` / `virtual_hid` 的 Other 工具均不补点）；直接输出正常提交无下划线，「已复制」收尾时兜底 Ctrl+V 可正常粘贴上屏。
+   - 预期：语音输入工具 + 任意快捷键（单侧 Alt，或自定义含 Alt 组合）**不出现** `voice_alt_menu_cancel`（源为 `broker_alt` / `service_hold` / `virtual_hid` 的 Other 工具均不补点）；直接输出正常提交无下划线；剪贴板兜底已停用自动粘贴（见第 8 条：只记 `outcome=skipped` 诊断，不再补发 Ctrl+V）。
 8. 点「常用语音快捷键」面板标题右侧的 `i` 参考提示。
    - 预期：参考浮层完整显示在卡片内（向右展开），左侧/下方文字不被裁切，所有分组和参考说明均可见；点击空白处关闭。
 

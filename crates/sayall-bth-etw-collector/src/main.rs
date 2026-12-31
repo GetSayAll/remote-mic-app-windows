@@ -618,28 +618,32 @@ mod collector {
                     payload,
                     ..
                 } => {
+                    let decodes_as_key = matches!(
+                        sayall_windows::chromecast::decode_cast_key_payload(payload),
+                        sayall_windows::chromecast::CastKeyNotification::Press(_)
+                            | sayall_windows::chromecast::CastKeyNotification::Release
+                    );
                     if !self.is_cast_connection(*connection) {
                         // 升级/服务重启时 A3 的 HOGP 链路通常已经存在，采集器看不到它的
                         // ConnectionComplete，连接表为空。此时按已知 A3 HID 报告形态
-                        // 放行给应用的首通知绑定：HOGP 通知值是不带 Report ID 的 2 字节
-                        // `[code, 0x00]`（Windows Raw Input 才补成 `[0x01, code, 0x00]`），
-                        // 同时兼容带 Report ID 的 3 字节形态。仍拒绝其它连接上已知地址
-                        // 不匹配或非按键报告形态的通知。
+                        // 放行给应用的首通知绑定：FW 26.0 为 1 字节 `[code]` 短包，
+                        // 旧固件为 2 字节 `[code, 0x00]` / 3 字节 `[0x01, code, 0x00]` 等
+                        // 已认可布局。仍拒绝其它连接上已知地址不匹配或非按键报告形态的通知。
                         let unmapped_target_fallback = !self.cast_targets.is_empty()
                             && !self.by_connection.contains_key(connection)
                             && !truncated
-                            && (2..=5).contains(&payload.len())
-                            && matches!(
-                                sayall_windows::chromecast::decode_cast_key_payload(payload),
-                                sayall_windows::chromecast::CastKeyNotification::Press(_)
-                                    | sayall_windows::chromecast::CastKeyNotification::Release
-                            );
+                            && (1..=5).contains(&payload.len())
+                            && decodes_as_key;
                         if !unmapped_target_fallback {
                             return true;
                         }
                     }
-                    if !truncated && sayall_windows::chromecast::is_atvv_control_payload(payload) {
+                    if !truncated
+                        && sayall_windows::chromecast::is_atvv_control_payload(payload)
+                        && !sayall_windows::chromecast::is_ambiguous_atvv_key_payload(payload)
+                    {
                         // ATVV CONTROL 的已知小通知不是按键报告，丢弃以免应用误记 layout_unrecognized。
+                        // `[0x08]` 与 A3 FW 26.0 的 1 字节静音键同形，放给应用按属性句柄角色区分。
                         return true;
                     }
                     let len = if *truncated {
@@ -647,6 +651,11 @@ mod collector {
                     } else {
                         payload.len()
                     };
+                    if !*truncated && len == 1 {
+                        // 1 字节只放行已认可的键码短包（含 `[0x08]` 静音与 `[0x00]` 松开），
+                        // 电池等 1 字节噪声不转发。
+                        return !decodes_as_key;
+                    }
                     !matches!(len, 2 | 3 | 4 | 5 | 8)
                 }
                 _ => false,
@@ -1499,18 +1508,30 @@ mod collector {
                 connection: 0x0200,
                 mentions_rc003: true,
             }));
-            // 1 字节电池通知 / 7 字节控制帧不转发；3 字节 HID 报告转发。
-            for (len, should_forward) in
-                [(1usize, false), (2, true), (3, true), (7, false), (8, true)]
-            {
+            // 1 字节键码短包转发；1 字节未知噪声（如电池）丢弃；7 字节控制帧丢弃；
+            // 2/3/8 字节 HID 报告转发。
+            for (payload, should_forward) in [
+                (vec![0x00], true),  // 1 字节松开
+                (vec![0x0A], true),  // 1 字节 Home
+                (vec![0x08], true),  // 1 字节静音（与 ATVV [08] 同形，交应用按句柄区分）
+                (vec![0x64], false), // 1 字节电池/未知噪声
+                (vec![0x00, 0x00], true),
+                (vec![0x01, 0x0D, 0x00], true),
+                (vec![0; 7], false),
+                (vec![0x07, 0, 0, 0, 0, 0, 0, 0], true),
+            ] {
                 let frame = EtwFrame::CastNotification {
                     connection: 0x0201,
                     attribute: 0x0029,
                     truncated: false,
-                    expected_value_len: len as u16,
-                    payload: vec![0; len],
+                    expected_value_len: payload.len() as u16,
+                    payload: payload.clone(),
                 };
-                assert_eq!(!routing.suppresses(&frame), should_forward, "len={len}");
+                assert_eq!(
+                    !routing.suppresses(&frame),
+                    should_forward,
+                    "payload={payload:02X?}"
+                );
             }
             routing.observe(&EtwFrame::Disconnected {
                 connection: 0x0201,
@@ -1597,13 +1618,17 @@ mod collector {
                 expected_value_len: payload.len() as u16,
                 payload: payload.to_vec(),
             };
-            // 没有看到目标的 ConnectionComplete：A3 HOGP 2 字节通知（不带 Report ID）
-            // 与带 Report ID 的 3 字节形态的按下/松开报告都放行。
+            // 没有看到目标的 ConnectionComplete：A3 HOGP 1 字节短报告（FW 26.0）、
+            // 2 字节通知（不带 Report ID）与带 Report ID 的 3 字节形态的按下/松开报告都放行。
+            assert!(!routing.suppresses(&report(&[0x0D])));
+            assert!(!routing.suppresses(&report(&[0x00])));
+            assert!(!routing.suppresses(&report(&[0x08])));
             assert!(!routing.suppresses(&report(&[0x0D, 0x00])));
             assert!(!routing.suppresses(&report(&[0x00, 0x00])));
             assert!(!routing.suppresses(&report(&[0x01, 0x0D, 0x00])));
             assert!(!routing.suppresses(&report(&[0x01, 0x00, 0x00])));
             // 非 A3 报告形态与其它连接上已知地址仍丢弃。
+            assert!(routing.suppresses(&report(&[0x55])));
             assert!(routing.suppresses(&report(&[0x0D, 0x55])));
             assert!(routing.suppresses(&report(&[0x01, 0x0D, 0x55])));
             assert!(routing.suppresses(&report(&[0x07, 0, 0])));

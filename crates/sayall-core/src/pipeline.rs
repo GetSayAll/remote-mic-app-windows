@@ -45,6 +45,9 @@ pub struct AtvvVoicePipeline {
     decoder: ImaAdpcmDecoder,
     pending_sync: Option<(i16, u8)>,
     gain_db: f32,
+    /// A3 240 字节帧批次：首次原始帧判定为低灵敏度/干净流（FW 26.0）还是
+    /// 旧款热麦（33 Hz 嗡声底噪），本流内沿用同一增益补偿。
+    a3_quiet_microphone: Option<bool>,
 }
 
 impl Default for AtvvVoicePipeline {
@@ -56,6 +59,7 @@ impl Default for AtvvVoicePipeline {
             decoder: ImaAdpcmDecoder::default(),
             pending_sync: None,
             gain_db: 0.0,
+            a3_quiet_microphone: None,
         }
     }
 }
@@ -120,6 +124,7 @@ impl AtvvVoicePipeline {
                 self.accumulator.reset();
                 self.pending_sync = None;
                 self.decoder.reset(0, 0);
+                self.a3_quiet_microphone = None;
                 self.session
                     .apply(VoiceSessionEvent::StreamStarted { session_id })?;
                 Ok(PipelineOutput::StreamStarted {
@@ -171,13 +176,6 @@ impl AtvvVoicePipeline {
         }
         let frame_size = self.require_capabilities()?.frame_size;
         let frames = self.accumulator.append(bytes, frame_size);
-        // 新款 Chromecast A3（frame_size=240）麦克风电平比 A0/RC003 高约 12 dB；
-        // 用户为 A0/小米调高的增益会直接削波导致识别无文字，这里固定补偿 -12 dB。
-        let applied_gain_db = if frame_size >= 240 {
-            self.gain_db - 12.0
-        } else {
-            self.gain_db
-        };
         let mut samples = Vec::with_capacity(frames.len() * frame_size * 2);
         for frame in frames {
             if let Some((predictor, step_index)) = self.pending_sync.take() {
@@ -185,6 +183,22 @@ impl AtvvVoicePipeline {
                     .reset(i32::from(predictor), i32::from(step_index));
             }
             let decoded = self.decoder.decode(&frame);
+            let applied_gain_db = if frame_size >= 240 {
+                // 旧款 A3 是热麦（原始底噪约 -20 dBFS，带 33 Hz 嗡声），沿用
+                // 用户增益即可；FW 26.0 新批次是低灵敏度干净流（底噪约
+                // -50 dBFS），同一 12 dB 用户增益下电平过低，按首帧原始电平
+                // 区分后补 +12 dB 并封顶 24 dB。
+                let quiet = *self
+                    .a3_quiet_microphone
+                    .get_or_insert_with(|| a3_raw_frame_is_quiet(&decoded));
+                if quiet {
+                    (self.gain_db + 12.0).min(24.0)
+                } else {
+                    self.gain_db
+                }
+            } else {
+                self.gain_db
+            };
             samples.extend(process_pcm(&decoded, applied_gain_db));
         }
         self.session.apply(VoiceSessionEvent::AudioAccepted {
@@ -213,6 +227,7 @@ impl AtvvVoicePipeline {
         self.accumulator.reset();
         self.pending_sync = None;
         self.decoder.reset(0, 0);
+        self.a3_quiet_microphone = None;
         self.session
             .apply(VoiceSessionEvent::StreamSwitched { session_id })?;
         Ok(())
@@ -223,6 +238,7 @@ impl AtvvVoicePipeline {
         self.accumulator.reset();
         self.pending_sync = None;
         self.decoder.reset(0, 0);
+        self.a3_quiet_microphone = None;
     }
 
     fn require_capabilities(&self) -> Result<&AtvvCapabilities, PipelineError> {
@@ -236,6 +252,24 @@ impl AtvvVoicePipeline {
             .as_mut()
             .ok_or(PipelineError::CapabilitiesNotConfirmed)
     }
+}
+
+/// 原始 A3 帧电平阈值：旧款热麦首帧 rms 约 4000–7700（33 Hz 嗡声底噪），
+/// FW 26.0 低灵敏度新批次首帧 rms 约 260（语音帧约 2800）。取中间值 1500。
+const A3_QUIET_MICROPHONE_RMS_THRESHOLD: f64 = 1500.0;
+
+fn a3_raw_frame_is_quiet(frame: &[i16]) -> bool {
+    if frame.is_empty() {
+        return false;
+    }
+    let energy: f64 = frame
+        .iter()
+        .map(|sample| {
+            let value = f64::from(*sample);
+            value * value
+        })
+        .sum();
+    (energy / frame.len() as f64).sqrt() < A3_QUIET_MICROPHONE_RMS_THRESHOLD
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -345,8 +379,10 @@ mod tests {
         );
     }
 
+    /// A3 FW 26.0 低灵敏度新批次：首帧原始电平很低（rms 约 35）时补
+    /// +12 dB 并封顶 24 dB；旧款热麦帧保持原用户增益不变。
     #[test]
-    fn a3_240_byte_frames_apply_hot_microphone_compensation() {
+    fn a3_quiet_fw26_frames_boost_but_hot_microphone_keeps_user_gain() {
         fn decode(frame_size: u16, gain_db: f32, frame: &[u8]) -> Vec<i16> {
             let mut pipeline = AtvvVoicePipeline::default();
             let high = (frame_size >> 8) as u8;
@@ -361,16 +397,26 @@ mod tests {
             };
             samples
         }
-        let frame = [0x11, 0x7F, 0x80, 0xFF].repeat(60);
+        let quiet = [0x10, 0x00].repeat(120);
         let mut decoder = crate::ImaAdpcmDecoder::default();
-        let expected_flat = process_pcm(&decoder.decode(&frame), 0.0);
+        let raw = decoder.decode(&quiet);
+        assert!(a3_raw_frame_is_quiet(&raw));
+        let expected_boosted = process_pcm(&raw, 24.0);
+        assert_ne!(expected_boosted, process_pcm(&raw, 12.0));
         assert_eq!(
-            decode(240, 12.0, &frame),
-            expected_flat,
-            "A3 的 +12dB 用户增益应被硬件补偿抵消（等效 0 dB）"
+            decode(240, 12.0, &quiet),
+            expected_boosted,
+            "FW 26.0 新批次 12 dB 用户增益应提升到 24 dB"
         );
-        let legacy = [0x00, 0x7F, 0x80, 0xFF].repeat(40);
-        assert_ne!(decode(160, 12.0, &legacy), decode(160, 0.0, &legacy));
+        let hot = [0x11, 0x7F, 0x80, 0xFF].repeat(60);
+        let mut decoder = crate::ImaAdpcmDecoder::default();
+        let raw_hot = decoder.decode(&hot);
+        assert!(!a3_raw_frame_is_quiet(&raw_hot));
+        assert_eq!(
+            decode(240, 12.0, &hot),
+            process_pcm(&raw_hot, 12.0),
+            "旧款热麦保持用户增益不变"
+        );
     }
 
     #[test]

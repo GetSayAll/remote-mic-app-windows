@@ -60,3 +60,21 @@
 - 连接页行为：显示「首次连接 Chromecast 语音遥控器」专属 4 步（准备遥控器 → 打开 Windows 蓝牙设置 → 同时长按「返回」+「主页」选择 `Chromecast Remote` → 返回扫描/连接）与独立重置指引；扫描按所选型号只列 Chromecast（型号未知记录保留），无配对或全部被过滤时给 Chromecast 专属提示；未连接且只有一个 Chromecast 候选时自动连接（不要求 Raw Input HID 在位）。运行中已连接 Chromecast、尚未显式选择来源时，控制设备页自动预选 Chromecast。
 - 小米隔离：选择小米 2 / 2 Pro 时仍显示原 5 步小米配对流程与小米文案，不出现 Chromecast 步骤；私有扩展移动端入口仍排在三个内置遥控器之后。
 - 验证：前端全量 `pnpm test` 68 文件 1090 passed；`vue-tsc --noEmit`、`vite build`、`cargo fmt --all -- --check`、`cargo test --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation` 均通过；浏览器预览（Vite + Chrome 无头 1066×800）走查控制设备页 Chromecast 卡片与 Chromecast 连接页，截图确认文字/配对步骤/设备行/右栏真机图显示正常。安装版真机全流程（真实蓝牙配对 → 自动连接 → 语音）`deferred`。
+
+## A3 / FW 26.0 遥控器配对恢复：Windows「驱动程序错误」（2026-12-31）
+
+- **现象**：A3 / FW 26.0 的 `Chromecast Remote` 在 Windows 11 配对后，蓝牙设置里显示「驱动程序错误」；对应 HOGP 子设备（`00001812`）为 `CM_PROB_FAILED_START`（Code 10，`0xC00000E5`）。此时没有 HID/Raw Input/原生 VK 输出，BthPort ETW 也收不到按键通知（Windows HOGP 未完成订阅）；但 ATVV 语音仍能连接，`GET_CAPS` 正常返回 10 字节（frame=240），只有普通键不可用。仅删除/重配 Windows 侧设备、重启 HOGP 设备或重启电脑都不能恢复。
+- **原因**：遥控器端残留旧配对导致 BLE 认证无法建立（HOGP 启动阶段 ATT 返回 `0x05 Insufficient Authentication`，随后 HCI `Authentication Failure`），Windows HOGP 驱动启动失败。
+- **真机验证有效的恢复步骤**（用户确认执行后 Windows 不再报驱动错误，HOGP 子设备与「符合 HID 标准的用户控制设备」正常出现）：
+  1. 取出两节电池，等 5 分钟。
+  2. 按住遥控器的「主页」键不放，同时装回电池，继续按住「主页」直到指示灯开始闪烁（清除遥控器端旧配对）。
+  3. 在 Windows 设置里删除 `Chromecast Remote`；然后遥控器同时长按「返回」+「主页」约 3 秒重新进入配对，Windows 添加设备选 `Chromecast Remote`；配对中和完成后多按几下方向键/OK 保持唤醒。
+
+## A3 / FW 26.0（G9N9N V4a，1 字节短报告）按键与语音增益（2026-12-31）
+
+- **身份**：`Chromecast Remote`，Model `A3` / FW 26.0 / SW 26.0 / HW `CR PVT/MP`，PnP `18D1:9450` HID `0x0110`；与旧款 A3（FW 26.5）同型号不同固件批次。
+- **普通键**：HOGP 恢复后 Raw Input 仍无报告、LL 钩子无原生 VK（Windows 因描述符声明 3B 与实际 1B 短包不匹配未上送）；BthPort ETW 实测通知在 `handle=0x0046` 为 1 字节短包：按下 `03/04/05/06/07/0B/0A/0C/0D/08/0E/0F/11`（上/下/左/右/OK/返回/主页/音量+/音量−/静音/YouTube/Netflix/输入源，`01` 电源同表），松开 `00`；该批次无原生 VK，不需要原生键抑制。实现：`chromecast.rs` 解码 1 字节 `[code]` 并新增 `is_ambiguous_atvv_key_payload([0x08])`；`[0x08]` 与 ATVV `MicrophoneOpenRequested` 同形，ETW 管线按属性句柄角色记录 `key_report_handle`，未知句柄上的 `[0x08]` 先跳过不标角色，确认按键句柄后才按静音处理（`[0x00, 0x00]` 不用于标按键句柄）；采集器放行已认可 1 字节键码（含 `[0x08]`，拒绝电池等 1 字节噪声），未映射目标兜底扩为 1–5 字节。
+- **语音**：`GET_CAPS` = `0B 01 00 02 03 00 F0 01 00 1A`（240 字节帧，与 26.5 一致）；物理短按直接发 `04 03 02 <id>` 后推 240 字节音频、松键 `00 02`，与现有 ATVV 管线兼容。
+- **低灵敏度麦克风增益**：FW 26.0 新批次原始底噪约 -50 dBFS（旧款 A3 热麦约 -20 dBFS 且带 33 Hz 嗡声，首帧 rms 约 4000–7700，新批次首帧约 260）；同一 12 dB 用户增益下电平过低（实测 `voice_level peak -29 / rms -48 dBFS`，语音工具几乎收不到）。A3 240B 帧按首帧原始 rms <1500 判为低灵敏度批次，使用 `用户增益 +12 dB` 并封顶 24 dB（当前 12 dB 设置实际 24 dB）；旧款热麦保持用户增益不变。
+- **自动化 `passed`**：`cargo fmt --all -- --check`；`cargo test -p sayall-core -p sayall-bth-etw-collector -p sayall-windows --lib`（`sayall-core` 121、collector 12、`sayall-windows` 913 passed / 26 ignored）、`cargo check --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation`；新增 `decodes_single_byte_a3_fw26_short_reports`、`tracker_handles_single_byte_press_release_pairs`、`cast_notification_classification_handles_short_reports_and_atvv_ambiguity`、`a3_quiet_fw26_frames_boost_but_hot_microphone_keeps_user_gain` 与采集器 1 字节路由用例。真机 ETW payload 抓包 `passed`；同一套 Chromecast 修正在 2.0.23 本地包（基于多遥控器基底）真机确认按键与语音出字正常；本分支独立本地包与旧款 A0 / RC001 / RC003 真机回归 `deferred`。
+
