@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { POINTER_MODALITY_CLASS, installFocusModalityTracking } from "./focus-modality";
 
@@ -76,5 +78,12 @@ describe("焦点环模态跟踪", () => {
     dispatch("keydown", keydown("Tab"));
 
     expect(classes.has(POINTER_MODALITY_CLASS)).toBe(false);
+  });
+
+  it("指针模态的焦点环抑制必须压过组件 scoped 的 :focus-visible 规则", () => {
+    const styles = readFileSync(join(process.cwd(), "src/styles.css"), "utf8");
+    expect(styles).toMatch(
+      /body\.pointer-nav button:focus-visible,\s*body\.pointer-nav input:focus-visible\s*\{\s*outline:\s*none\s*!important;/,
+    );
   });
 });
