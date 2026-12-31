@@ -13,6 +13,10 @@ const OPEN_RESPONSE_TIMEOUT: Duration = Duration::from_millis(400);
 const HOST_STREAM_GRANT_WINDOW: Duration = Duration::from_millis(1500);
 const LATCH_GRACE: Duration = Duration::from_millis(600);
 const MAX_OPEN_ATTEMPTS: u8 = 3;
+/// 按住说话松键后的固件回弹流：真机日志里 hold_release 后 12–43 ms 内会再发一条
+/// `AUDIO_START reason=0x03` 并很快 `AUDIO_STOP`（0–2 帧音频）。若按新手势处理，
+/// 会重复按一遍语音快捷键并顶掉上一句的回眸基线；窗口留足到 150 ms。
+const HOLD_RELEASE_BOUNCE_WINDOW: Duration = Duration::from_millis(150);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChromecastVoiceEnd {
@@ -43,6 +47,8 @@ pub enum ChromecastStartOutcome {
     DuplicatePhysical,
     /// 宿主 `MIC_OPEN` 换来的持续流已建立：只换流，不产生新的按键动作。
     HostStreamGranted,
+    /// 按住说话松键后的固件回弹流：不产生新手势/新会话，调用方直接忽略该流。
+    BounceIgnored,
     /// 交互模型不受点按锁存支持；保留既有路径。
     Unsupported,
 }
@@ -249,6 +255,7 @@ pub struct ChromecastVoiceRuntime {
     host_requested_stream_open: bool,
     pending_latch: Option<PendingLatch>,
     last_open_written_at: Option<Instant>,
+    last_hold_release_at: Option<Instant>,
 }
 
 impl ChromecastVoiceRuntime {
@@ -261,6 +268,7 @@ impl ChromecastVoiceRuntime {
     pub fn set_mode(&mut self, mode: ChromecastVoiceMode) {
         self.mode = mode;
         self.arbiter.set_mode(mode);
+        self.last_hold_release_at = None;
     }
 
     pub fn mode(&self) -> ChromecastVoiceMode {
@@ -383,6 +391,13 @@ impl ChromecastVoiceRuntime {
                 _ => ChromecastStartOutcome::DuplicatePhysical,
             };
         }
+        if self.mode == ChromecastVoiceMode::Hold
+            && self.last_hold_release_at.is_some_and(|released_at| {
+                now.saturating_duration_since(released_at) <= HOLD_RELEASE_BOUNCE_WINDOW
+            })
+        {
+            return ChromecastStartOutcome::BounceIgnored;
+        }
         match self.arbiter.physical_down(reason, now) {
             Some(outcome @ ChromecastStartOutcome::BeginFirstPress) => {
                 self.stream_origin = ChromecastStreamOrigin::RemoteInitiated;
@@ -435,6 +450,10 @@ impl ChromecastVoiceRuntime {
                 ChromecastStopOutcome::Latch { close_physical }
             }
             Some(ChromecastStopOutcome::Stop { end, .. }) => {
+                if self.mode == ChromecastVoiceMode::Hold && end == ChromecastVoiceEnd::HoldRelease
+                {
+                    self.last_hold_release_at = Some(now);
+                }
                 let close_physical = self.physical_stream_id.take();
                 let close_host = self.host_stream_id.take();
                 self.host_requested_stream_open = false;
@@ -562,6 +581,8 @@ impl ChromecastVoiceRuntime {
         self.host_requested_stream_open = false;
         self.pending_latch = None;
         self.last_open_written_at = None;
+        // 保留 last_hold_release_at：StreamStopped 处理后会调用本方法，而回弹流
+        // 正好落在松键后的 150 ms 窗口内，清掉就拦不住了；过期时间戳自然失效。
     }
 }
 
@@ -894,6 +915,44 @@ mod tests {
         assert!(!runtime.recognition_open());
         assert!(!runtime.is_latched());
         assert_eq!(runtime.next_deadline(), None);
+    }
+
+    #[test]
+    fn hold_release_bounce_stream_is_ignored_within_window() {
+        let (mut runtime, now) = ready_runtime();
+        runtime.set_mode(ChromecastVoiceMode::Hold);
+        assert_eq!(
+            runtime.on_stream_start(now, 0x03, 0x0C),
+            ChromecastStartOutcome::BeginFirstPress
+        );
+        let release = now + Duration::from_millis(850);
+        assert_eq!(
+            runtime.on_stream_stopped(release, 0x02),
+            ChromecastStopOutcome::Stop {
+                close_physical: Some(0x0C),
+                close_host: None,
+                end: ChromecastVoiceEnd::HoldRelease,
+            }
+        );
+        // 真机：松键后 12–43 ms 内固件再发一条 AUDIO_START + 很快 AUDIO_STOP。
+        runtime.reset_stream_state();
+        let bounce = release + Duration::from_millis(43);
+        assert_eq!(
+            runtime.on_stream_start(bounce, 0x03, 0x0D),
+            ChromecastStartOutcome::BounceIgnored
+        );
+        assert!(!runtime.recognition_open());
+        assert_eq!(
+            runtime.on_stream_stopped(bounce + Duration::from_millis(30), 0x02),
+            ChromecastStopOutcome::Ignore
+        );
+        // 窗口之外的正常再按仍开启新手势。
+        let next_press = release + Duration::from_millis(400);
+        assert_eq!(
+            runtime.on_stream_start(next_press, 0x03, 0x0E),
+            ChromecastStartOutcome::BeginFirstPress
+        );
+        assert!(runtime.recognition_open());
     }
 
     #[test]

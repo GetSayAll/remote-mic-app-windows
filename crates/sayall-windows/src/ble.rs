@@ -5528,6 +5528,12 @@ fn handle_control(
                     }
                     return;
                 }
+                ChromecastStartOutcome::BounceIgnored => {
+                    gatt_note(format!(
+                        "cast_voice action=bounce_ignored stream={stream_id}"
+                    ));
+                    return;
+                }
                 ChromecastStartOutcome::Unsupported => {}
             }
         } else if bytes.first() == Some(&0x00) {
