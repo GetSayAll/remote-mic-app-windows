@@ -266,9 +266,13 @@ impl ChromecastVoiceRuntime {
     }
 
     pub fn set_mode(&mut self, mode: ChromecastVoiceMode) {
+        // ble.rs 每条 Control 报文前都会调用 set_mode；只有模式真的变了才清
+        // 回弹窗口时间戳，否则松键紧跟的回弹流永远拦不住（2.0.12 实测）。
+        if self.mode != mode {
+            self.last_hold_release_at = None;
+        }
         self.mode = mode;
         self.arbiter.set_mode(mode);
-        self.last_hold_release_at = None;
     }
 
     pub fn mode(&self) -> ChromecastVoiceMode {
@@ -936,6 +940,8 @@ mod tests {
         );
         // 真机：松键后 12–43 ms 内固件再发一条 AUDIO_START + 很快 AUDIO_STOP。
         runtime.reset_stream_state();
+        // ble.rs 处理新 Control 报文前会再调一次 set_mode（模式未变）。
+        runtime.set_mode(ChromecastVoiceMode::Hold);
         let bounce = release + Duration::from_millis(43);
         assert_eq!(
             runtime.on_stream_start(bounce, 0x03, 0x0D),
