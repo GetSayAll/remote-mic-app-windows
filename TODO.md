@@ -3,11 +3,11 @@
 ## 语音输入：外部应用剪贴板兜底误触发导致文字重复上屏（2026-12-31）
 
 - [x] 根因（用户 2.0.7 诊断包 + 受控解密 `.rmlog`）：2.0.0 起的 `voice_clipboard_paste` 在语音会话结束后只要「剪贴板变了 + 有文本 + 前台未变」就补发 Ctrl+V，没判断输入法是否已直接上屏。用户输入法（其他工具 + 右 Alt、外部应用前台）收尾时既直接上屏又更新剪贴板，兜底在松键 1.1–1.4 秒后再贴一遍 → 重复上屏；升级前 1.9.95 无该模块、`service.log` 0 次服务注入；升级 2.0.7 后 3 个进程 10 次语音会话里 8 次 `inject=ok mods=0x01 count=1 hold_ms=40`，其中 pid 13064 的 session 19/20 两条 `voice_clipboard_fallback outcome=pasted target=external delivery=service` 与注入行 1:1 对应。详见 `Bugs/2026-12-31-voice-clipboard-fallback-external-duplicate-paste.md`。
-- [x] 修复 `crates/sayall-windows/src/voice_clipboard_paste.rs`：外部应用不再自动粘贴。`begin` 记下会话开始时前台窗口是否本进程；剪贴板出现 Unicode 文本时按 `clipboard_change_action(self_target)` 分流——无线麦自身测试框照旧补发 Ctrl+V（`outcome=pasted target=test_box delivery=…`）；外部应用不注入任何键，只记一行 `voice_clipboard_fallback outcome=skipped target=external reason=auto_paste_disabled`。
+- [x] 修复 `crates/sayall-windows/src/voice_clipboard_paste.rs`：停止自动补粘贴（外部应用与无线麦自身测试框一律不贴）。`begin` 记下会话开始时前台窗口是否本进程；剪贴板出现 Unicode 文本时只记一行 `voice_clipboard_fallback outcome=skipped target=test_box|external reason=auto_paste_disabled`；`paste_foreground`（服务/SendInput Ctrl+V）移除——同一误判在测试框一样成立，且测试框当年的「已复制」已被 2026-12-22 根因修复覆盖。
 - [x] 修复 `crates/sayall-windows/src/diagnostic_bundle.rs`：导出诊断包在原有明文规则外，收集私有注入构建的加密会话日志（`sayall-windows-` 前缀 `.rmlog`，如 `sayall-windows-app-…rmlog` / `sayall-windows-helper-…rmlog`）；2.0.x 官方包只写 `.rmlog`，此前诊断包里没有任何现行应用日志。
 - [x] 文档：`Bugs/2026-12-31-voice-clipboard-fallback-external-duplicate-paste.md` 新建；`Testing/WindowsVoiceInputSettings.md` 第 8、9 条同步新预期与日志字样。
-- [x] 自动化 `passed`：`cargo fmt --all -- --check`；`cargo test -p sayall-windows --lib voice_clipboard` 3 passed（新增 `external_target_never_auto_pastes`）；`cargo test -p sayall-windows --lib diagnostic_bundle` 7 passed（覆盖 `.rmlog` 收集/拒绝与端到端入包）；`cargo test --workspace --no-fail-fast` 19 个测试目标 1297 passed / 28 ignored（唯一失败 `updater::tests::generated_manifest_preserves_rollout_for_tauri` 为本机缺 PowerShell 7 的环境限制，与本次改动无关）；`cargo check --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation` passed。
-- [ ] `deferred`：新版本安装包真机复验（同款输入法外部应用语音只上屏一次；测试框长尾音「已复制」仍自动粘贴并记 `target=test_box`；外部应用出现 `outcome=skipped target=external` 诊断行）。
+- [x] 自动化 `passed`：`cargo fmt --all -- --check`；`cargo test -p sayall-windows --lib voice_clipboard` 3 passed（新增 `clipboard_change_never_auto_pastes_and_logs_target`）；`cargo test -p sayall-windows --lib diagnostic_bundle` 7 passed（覆盖 `.rmlog` 收集/拒绝与端到端入包）；`cargo test --workspace --no-fail-fast` 19 个测试目标 1297 passed / 28 ignored（唯一失败 `updater::tests::generated_manifest_preserves_rollout_for_tauri` 为本机缺 PowerShell 7 的环境限制，与本次改动无关）；`cargo check --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation` passed。
+- [ ] `deferred`：新版本安装包真机复验（同款输入法外部应用语音只上屏一次；外部应用与测试框出现 `outcome=skipped target=…` 诊断行、不再补发 Ctrl+V；直接上屏路径不受影响）。
 
 ## 正式版更新灰度放量（对齐 Mac Sparkle phased rollout，2026-12-29）
 

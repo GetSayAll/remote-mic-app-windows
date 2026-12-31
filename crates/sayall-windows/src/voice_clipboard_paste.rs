@@ -1,18 +1,14 @@
-//! 语音输入后的剪贴板兜底（仅无线麦自身测试框）。
+//! 语音输入后的剪贴板变化诊断（模块名沿用历史，已不再自动粘贴）。
 //!
-//! 输入法「按住说话」在说完后停顿约半秒再松手时会提前收音，并把识别结果
-//! 写入剪贴板（「已复制」）而不向目标应用上屏。这里在语音会话开始前记住
-//! 剪贴板序列号、前台/焦点窗口；会话正常结束后若剪贴板被输入法更新且前台
-//! 焦点未变：
-//! - 前台是无线麦自身（测试框）→ 补发一次 Ctrl+V 把识别结果贴上屏；
-//! - 前台是外部应用 → 不自动粘贴，只记一行 `outcome=skipped` 诊断。部分输入法
-//!   直接上屏的同时仍会更新剪贴板，外部应用再补一次 Ctrl+V 会把同一段文字
-//!   贴两遍（2026-12-31 现场，见 Bugs/2026-12-31-voice-clipboard-fallback-external-duplicate-paste.md）。
+//! 2026-12-31 起**不再补发 Ctrl+V**：部分输入法直接上屏的同时仍会更新剪贴板，
+//! 会话结束后再贴一次会把同一段文字上屏两遍——外部应用如此，无线麦自身测试框
+//! 同理（见 Bugs/2026-12-31-voice-clipboard-fallback-external-duplicate-paste.md）。
+//! 这里只保留观察：会话开始前记住剪贴板序列号、前台/焦点窗口；会话正常结束后
+//! 若剪贴板被输入法更新且前台焦点未变，记一行 `voice_clipboard_fallback
+//! outcome=skipped target=test_box|external reason=auto_paste_disabled` 供排查。
 
 #[cfg(windows)]
 mod windows_impl {
-    use crate::send_input::KeyChord;
-    use crate::send_input::KeyCode;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
@@ -39,20 +35,13 @@ mod windows_impl {
         self_target: bool,
     }
 
-    /// 会话结束后剪贴板出现 Unicode 文本时的动作（纯函数，单测覆盖）。
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub(super) enum ClipboardChangeAction {
-        /// 无线麦自身测试框：补发 Ctrl+V。
-        PasteSelf,
-        /// 外部应用：不粘贴，只记诊断（直接上屏成功时不得重复粘贴）。
-        SkipExternal,
-    }
-
-    pub(super) fn clipboard_change_action(self_target: bool) -> ClipboardChangeAction {
+    /// 会话结束后剪贴板出现 Unicode 文本时的诊断行（纯函数，单测覆盖）：
+    /// 不再补发 Ctrl+V，只按目标（测试框 / 外部应用）记一行 skipped。
+    pub(super) fn clipboard_change_note(self_target: bool) -> &'static str {
         if self_target {
-            ClipboardChangeAction::PasteSelf
+            "voice_clipboard_fallback outcome=skipped target=test_box reason=auto_paste_disabled"
         } else {
-            ClipboardChangeAction::SkipExternal
+            "voice_clipboard_fallback outcome=skipped target=external reason=auto_paste_disabled"
         }
     }
 
@@ -158,43 +147,10 @@ mod windows_impl {
                     std::thread::sleep(POLL_INTERVAL);
                     continue;
                 }
-                match clipboard_change_action(state.self_target) {
-                    ClipboardChangeAction::PasteSelf => {
-                        let delivery = paste_foreground();
-                        crate::ble::gatt_note(format!(
-                            "voice_clipboard_fallback outcome=pasted target=test_box delivery={delivery}"
-                        ));
-                    }
-                    ClipboardChangeAction::SkipExternal => {
-                        crate::ble::gatt_note(
-                            "voice_clipboard_fallback outcome=skipped target=external reason=auto_paste_disabled"
-                                .to_owned(),
-                        );
-                    }
-                }
+                crate::ble::gatt_note(clipboard_change_note(state.self_target).to_owned());
                 return;
             }
             std::thread::sleep(POLL_INTERVAL);
-        }
-    }
-
-    fn paste_foreground() -> &'static str {
-        let chord = KeyChord {
-            keys: vec![KeyCode::LeftControl, KeyCode::V],
-        };
-        for attempt in 0..3 {
-            if crate::service_inject::tap_chord(&chord).is_ok() {
-                return "service";
-            }
-            if attempt < 2 {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        }
-        let runtime = crate::send_input_windows::SendInputRuntime::new();
-        if runtime.tap(chord).is_ok() {
-            "send_input"
-        } else {
-            "failed"
         }
     }
 }
@@ -206,18 +162,19 @@ mod windows_impl {
     pub(super) fn cancel() {}
 }
 
-/// 在语音会话开始、快捷键按下后调用：记录基线；结束时按前台是否无线麦测试框
-/// 决定补发粘贴还是只记诊断。
+/// 在语音会话开始、快捷键按下后调用：记录剪贴板基线与前台/焦点窗口，供会话
+/// 结束后的剪贴板变化诊断使用。
 pub fn begin(enabled: bool) {
     windows_impl::begin(enabled);
 }
 
-/// 语音会话正常结束后调用：等待会话收尾并观察输入法是否把识别结果写入剪贴板。
+/// 语音会话正常结束后调用：等待会话收尾并观察输入法是否把识别结果写入剪贴板
+/// （只记诊断，不再自动粘贴）。
 pub fn finish() {
     windows_impl::finish();
 }
 
-/// 语音中止、断连或新会话接管时调用，取消尚未触发的兜底。
+/// 语音中止、断连或新会话接管时调用，取消尚未触发的观察。
 pub fn cancel() {
     windows_impl::cancel();
 }
@@ -243,16 +200,22 @@ mod tests {
         ));
     }
 
-    /// 只有无线麦自身测试框才补发 Ctrl+V；外部应用只记 skipped 诊断，不再自动粘贴。
+    /// 不再自动粘贴：测试框与外部应用都只记一行 skipped 诊断（按目标带不同 token）。
     #[test]
-    fn external_target_never_auto_pastes() {
-        assert_eq!(
-            windows_impl::clipboard_change_action(false),
-            windows_impl::ClipboardChangeAction::SkipExternal
+    fn clipboard_change_never_auto_pastes_and_logs_target() {
+        let external = windows_impl::clipboard_change_note(false);
+        assert!(external.contains("outcome=skipped"), "{external}");
+        assert!(external.contains("target=external"), "{external}");
+        assert!(
+            external.contains("reason=auto_paste_disabled"),
+            "{external}"
         );
-        assert_eq!(
-            windows_impl::clipboard_change_action(true),
-            windows_impl::ClipboardChangeAction::PasteSelf
+        let test_box = windows_impl::clipboard_change_note(true);
+        assert!(test_box.contains("outcome=skipped"), "{test_box}");
+        assert!(test_box.contains("target=test_box"), "{test_box}");
+        assert!(
+            test_box.contains("reason=auto_paste_disabled"),
+            "{test_box}"
         );
     }
 }
