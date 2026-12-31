@@ -6894,6 +6894,7 @@ pub fn run() {
                         )),
                     }
                 }
+                let paired_devices = paired_devices.unwrap_or_default();
                 // 多遥控器（2026-12-24，对齐 Mac）：启动恢复所有记住的遥控器，
                 // 不限一支。活动设备排第一——hub 的 restore 只在还没有活动设备时
                 // 选中它，先恢复它即成为初始活动设备。
@@ -6920,6 +6921,17 @@ pub fn run() {
                                 &device_id,
                                 identity.model,
                                 identity.name.as_deref(),
+                            );
+                        } else if let Some(paired) = paired_devices
+                            .get(&sayall_windows::device_token(&device_id))
+                        {
+                            // 旧版本没写身份缓存、或重新配对换了地址时，先用 Windows
+                            // 配对名回填型号，离线卡片不再退回「小米遥控器/系统名称未知」。
+                            sayall_windows::seed_remote_identity(
+                                &device_id,
+                                (paired.model != sayall_windows::RemoteModel::Unknown)
+                                    .then_some(paired.model),
+                                (!paired.name.is_empty()).then_some(paired.name.as_str()),
                             );
                         }
                     }
