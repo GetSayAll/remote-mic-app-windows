@@ -126,8 +126,6 @@ export default {
     "Couldn't read the launch window setting. Please try again later.",
   "无法读取应用图标设置，请稍后重试。":
     "Couldn't read the app icon setting. Please try again later.",
-  "无法读取匿名使用数据设置，请稍后重试。":
-    "Couldn't read the anonymous usage data setting. Please try again later.",
   "无法保存匿名使用数据设置，请稍后重试。":
     "Couldn't save the anonymous usage data setting. Please try again later.",
 

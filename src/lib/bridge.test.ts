@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   actionSummary,
@@ -712,6 +714,17 @@ describe("设置页外部入口（官网 / GitHub）", () => {
     expect(PRIVACY_POLICY_EN_URL).toBe("https://sayall.app/en/privacy/");
     expect(privacyPolicyUrl("zh-Hans")).toBe(PRIVACY_POLICY_URL);
     expect(privacyPolicyUrl("en")).toBe(PRIVACY_POLICY_EN_URL);
+
+    const capabilities = JSON.parse(
+      readFileSync(join(process.cwd(), "src-tauri/capabilities/default.json"), "utf8"),
+    ) as { permissions: Array<string | { identifier?: string; allow?: Array<{ url: string }> }> };
+    const opener = capabilities.permissions.find(
+      (permission): permission is { identifier: string; allow: Array<{ url: string }> } =>
+        typeof permission === "object" && permission.identifier === "opener:allow-open-url",
+    );
+    const allowlist = opener?.allow.map(({ url }) => url) ?? [];
+    expect(allowlist).toContain(PRIVACY_POLICY_URL);
+    expect(allowlist).toContain(PRIVACY_POLICY_EN_URL);
 
     (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
     vi.mocked(openUrl).mockResolvedValue(undefined);
