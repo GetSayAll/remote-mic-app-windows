@@ -6853,6 +6853,52 @@ pub fn run() {
 
             #[cfg(windows)]
             {
+                // 多遥控器（2026-12-31）：启动先按 Windows 当前配对状态清理已删除配对
+                // 的旧设备（现场：系统设置里删了旧遥控器配对、A3 重配换地址后，旧记录
+                // 仍被无限自动重连，连接页顶部一直挂着「正在寻找遥控器」的幽灵卡片）。
+                // WinRT 查询放到独立线程（主线程不保证是 MTA）；蓝牙关闭或查询失败时
+                // 返回 None，保持原样，绝不误删。
+                let paired_devices = std::thread::Builder::new()
+                    .name("sayall-paired-devices".to_owned())
+                    .spawn(sayall_windows::paired_bluetooth_devices)
+                    .ok()
+                    .and_then(|handle| handle.join().ok())
+                    .flatten();
+                if let Some(paired) = paired_devices.as_ref() {
+                    let paired_tokens: std::collections::BTreeSet<String> =
+                        paired.keys().cloned().collect();
+                    match settings.prune_unpaired_remote_devices(&paired_tokens) {
+                        Ok(removed) => {
+                            if removed > 0 {
+                                match settings.load() {
+                                    Ok(loaded) => {
+                                        saved_settings.remote_devices = loaded.remote_devices;
+                                        saved_settings.active_remote_id = loaded.active_remote_id;
+                                        saved_settings.selected_remote_id =
+                                            loaded.selected_remote_id;
+                                    }
+                                    Err(error) => {
+                                        eprintln!("重新读取已清理的遥控器列表失败：{error}");
+                                        saved_settings
+                                            .remote_devices
+                                            .retain(|device_id| {
+                                                paired_tokens.contains(
+                                                    &sayall_windows::device_token(device_id),
+                                                )
+                                            });
+                                    }
+                                }
+                                sayall_windows::gatt_note(format!(
+                                    "settings feature=application action=prune_unpaired_remotes phase=completed terminal_result=passed removed={removed} remaining={}",
+                                    saved_settings.remote_devices.len()
+                                ));
+                            }
+                        }
+                        Err(error) => sayall_windows::gatt_note(format!(
+                            "settings feature=application action=prune_unpaired_remotes phase=completed terminal_result=failed reason={error} retryable=true"
+                        )),
+                    }
+                }
                 // 多遥控器（2026-12-24，对齐 Mac）：启动恢复所有记住的遥控器，
                 // 不限一支。活动设备排第一——hub 的 restore 只在还没有活动设备时
                 // 选中它，先恢复它即成为初始活动设备。

@@ -242,6 +242,30 @@ pub struct PairedRemote {
     pub token: String,
 }
 
+/// 多遥控器（2026-12-31）：Windows 当前已配对蓝牙 LE 设备的身份摘要。
+/// 仅用于启动时回填离线卡片的型号/系统名与清理已删除配对的旧记录。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairedBluetoothDevice {
+    pub model: RemoteModel,
+    pub name: String,
+}
+
+/// 多遥控器（2026-12-31）：枚举 Windows 当前已配对的蓝牙 LE 设备
+/// （key = `device_token(id)`，与记住列表/快照同一口径）。返回 `None` 表示
+/// 无法可靠判断（蓝牙未开启、适配器不可用或 WinRT 查询失败）——调用方不得
+/// 据此清理记住的遥控器，避免把"蓝牙暂时关闭"误判成"用户删除了所有配对"。
+pub fn paired_bluetooth_devices(
+) -> Option<std::collections::BTreeMap<String, PairedBluetoothDevice>> {
+    #[cfg(windows)]
+    {
+        ble::paired_bluetooth_devices()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// 设备身份的**稳定短令牌**：FNV-1a 64 取低 32 位、8 位十六进制。
 ///
 /// 用途只有一个——让界面把"扫描列表里的这一行"与"运行时当前连着的设备"对齐

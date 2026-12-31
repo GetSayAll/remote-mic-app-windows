@@ -9,7 +9,7 @@ use sayall_windows::send_input::{
     ButtonMappings, ButtonTrigger, KeyChord, KeyCode, BUTTON_MAPPINGS_SCHEMA_VERSION,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -152,6 +152,46 @@ impl SettingsStore {
     /// `selectRemoteProfile`）。设备若还不在列表里会补进列表。
     pub fn save_active_remote_id(&self, device_id: String) -> Result<(), String> {
         self.remember_remote_device(device_id)
+    }
+
+    /// 多遥控器（2026-12-31）：启动时按 Windows 当前配对状态清理已删除配对的设备。
+    /// 现场：用户在系统设置里删掉旧遥控器配对（以及重配换地址）后，旧记录仍在
+    /// `remote_devices` 里被无限自动重连，连接页顶部一直挂着「正在寻找遥控器」
+    /// 的幽灵卡片。只移除记住列表与活动/旧单值字段里的过期项；按设备映射与
+    /// 身份缓存不动（重新配对同一地址后仍可沿用）。返回被移除的设备数量。
+    pub fn prune_unpaired_remote_devices(
+        &self,
+        paired_tokens: &BTreeSet<String>,
+    ) -> Result<usize, String> {
+        let is_paired =
+            |device_id: &str| paired_tokens.contains(&sayall_windows::device_token(device_id));
+        if self
+            .load()?
+            .remote_devices
+            .iter()
+            .all(|device_id| is_paired(device_id))
+        {
+            return Ok(0);
+        }
+        let mut removed = 0;
+        self.update("清理已删除配对的遥控器", |settings| {
+            let before = settings.remote_devices.len();
+            settings
+                .remote_devices
+                .retain(|device_id| is_paired(device_id));
+            removed = before - settings.remote_devices.len();
+            if !settings.active_remote_id.as_deref().is_some_and(is_paired) {
+                settings.active_remote_id = settings.remote_devices.first().cloned();
+            }
+            if !settings
+                .selected_remote_id
+                .as_deref()
+                .is_some_and(is_paired)
+            {
+                settings.selected_remote_id = settings.remote_devices.first().cloned();
+            }
+        })?;
+        Ok(removed)
     }
 
     pub fn save_check_prerelease_updates(&self, enabled: bool) -> Result<(), String> {
@@ -2342,6 +2382,50 @@ mod tests {
                 Some(lower)
             );
         }
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// 多遥控器（2026-12-31）：启动清理已删除配对的旧设备（现场：手动删除两个
+    /// 小米配对、A3 重新配对换地址后，旧地址仍留在记住列表里被无限「寻找」）。
+    #[test]
+    fn prune_unpaired_remote_devices_drops_deleted_pairings_and_repoints_active() {
+        let base = mapping_test_dir("settings-prune-unpaired");
+        let path = base.join("settings.json");
+        let store = SettingsStore::new(path.clone());
+        let keep = "remote-keep";
+        let another = "remote-another";
+        let stale = "remote-stale";
+        store.remember_remote_device(keep.to_owned()).unwrap();
+        store.remember_remote_device(another.to_owned()).unwrap();
+        store.remember_remote_device(stale.to_owned()).unwrap();
+
+        let mut paired = BTreeSet::new();
+        paired.insert(sayall_windows::device_token(keep));
+        paired.insert(sayall_windows::device_token(another));
+
+        let removed = store.prune_unpaired_remote_devices(&paired).unwrap();
+        assert_eq!(removed, 1);
+        let loaded = store.load().unwrap();
+        assert_eq!(
+            loaded.remote_devices,
+            vec![keep.to_owned(), another.to_owned()]
+        );
+        assert_eq!(loaded.active_remote_id.as_deref(), Some(keep));
+        assert_eq!(loaded.selected_remote_id.as_deref(), Some(keep));
+
+        // 已无可清理项：不重复写盘。
+        assert_eq!(store.prune_unpaired_remote_devices(&paired).unwrap(), 0);
+
+        // 蓝牙开启但配对全删：清空记住列表并清掉活动引用。
+        let removed = store
+            .prune_unpaired_remote_devices(&BTreeSet::new())
+            .unwrap();
+        assert_eq!(removed, 2);
+        let loaded = store.load().unwrap();
+        assert!(loaded.remote_devices.is_empty());
+        assert!(loaded.active_remote_id.is_none());
+        assert!(loaded.selected_remote_id.is_none());
 
         let _ = std::fs::remove_dir_all(base);
     }

@@ -3914,6 +3914,69 @@ fn spawn_adapter_capability_probe(trigger: AdapterProbeTrigger) {
     }
 }
 
+/// 多遥控器（2026-12-31）：枚举 Windows 当前已配对的蓝牙 LE 设备（不按名称过滤）。
+/// 只在蓝牙无线电处于 On 时返回 `Some`；蓝牙关闭或查询失败返回 `None`，避免把
+/// "蓝牙暂时关闭"误判成"用户删除了所有配对"。只写数量日志，不落地址或名称。
+pub(crate) fn paired_bluetooth_devices() -> Option<BTreeMap<String, crate::PairedBluetoothDevice>> {
+    if unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_err() {
+        return None;
+    }
+    let _apartment = WinRtApartment;
+    let result =
+        (|| -> Result<Option<BTreeMap<String, crate::PairedBluetoothDevice>>, PlatformError> {
+            let adapter = wait_async(
+                BluetoothAdapter::GetDefaultAsync().map_err(windows_error)?,
+                ADAPTER_QUERY_TIMEOUT,
+                "paired_devices_adapter",
+            )?;
+            let radio_state = wait_async(
+                adapter.GetRadioAsync().map_err(windows_error)?,
+                ADAPTER_QUERY_TIMEOUT,
+                "paired_devices_radio",
+            )
+            .ok()
+            .and_then(|radio| radio.State().ok());
+            if radio_state != Some(RadioState::On) {
+                return Ok(None);
+            }
+            let selector = BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)
+                .map_err(windows_error)?;
+            let operation =
+                DeviceInformation::FindAllAsyncAqsFilter(&selector).map_err(windows_error)?;
+            let devices = wait_async(
+                operation,
+                Duration::from_secs(3),
+                "paired_devices_enumeration",
+            )?;
+            let count = devices.Size().map_err(windows_error)?;
+            let mut paired = BTreeMap::new();
+            for index in 0..count {
+                let Ok(device) = devices.GetAt(index) else {
+                    continue;
+                };
+                let Ok(id) = device.Id() else {
+                    continue;
+                };
+                let name = device
+                    .Name()
+                    .map(|value| value.to_string())
+                    .unwrap_or_default();
+                let name = name.trim().to_owned();
+                let model = remote_model_from_name(&name);
+                paired.insert(
+                    crate::device_token(&id.to_string()),
+                    crate::PairedBluetoothDevice { model, name },
+                );
+            }
+            gatt_note(format!(
+            "ble_paired_devices action=enumerate phase=completed terminal_result=passed count={}",
+            paired.len()
+        ));
+            Ok(Some(paired))
+        })();
+    result.ok().flatten()
+}
+
 /// 在设备对象创建后、服务发现前记录访问/配对状态。
 fn log_device_access(device: &BluetoothLEDevice, connection_generation: u64, attempt: u32) {
     let access_status = device
