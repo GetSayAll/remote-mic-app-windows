@@ -126,4 +126,14 @@ describe("按键页结构与样式同步", () => {
     expect(hintRule).toContain("white-space: nowrap");
     expect(styles).toContain(".chip.selected .preset-chip-hint");
   });
+
+  it("语音服务被拒入口替换状态行且有独立链接样式（issue #621）", () => {
+    expect(pageSource).toContain("remote-info-repair-link");
+    expect(pageSource).toContain('v-if="!showAccessDeniedHint"');
+    const linkRule = styles.match(/(?:^|\n)\.remote-info-card \.remote-info-repair-link\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(linkRule).toContain("min-width: 0");
+    expect(linkRule).toContain("color: var(--warning-text)");
+    expect(linkRule).toContain("line-height: inherit");
+    expect(styles).toContain(".remote-info-card .remote-info-repair-link:hover");
+  });
 });

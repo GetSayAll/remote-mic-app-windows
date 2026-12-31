@@ -23,6 +23,34 @@
 - [x] A3 / FW 26.0 新遥控器配对恢复记录（2026-12-31）：Windows 蓝牙显示「Chromecast Remote · 驱动程序错误」（HOGP `00001812` Code 10 `0xC00000E5`；ATVV 语音正常、无 HID/ETW 按键通知）时，先按 `Testing/WindowsChromecast.md` 的恢复出厂步骤（取电池 5 分钟→按住主页装回电池至灯闪→Windows 删除设备后按返回+主页重新配对）清除遥控器端旧配对；实测执行后 Windows 不再报驱动错误，HOGP 与「符合 HID 标准的用户控制设备」正常出现。仅删 Windows 设备/重配/重启驱动/重启电脑均无效。
 - [x] A3 / FW 26.0 1 字节短报告与低灵敏度增益（2026-12-31）：识别该批次普通键为 HOGP 1 字节 `[code]` 短包（`handle=0x46`，13 键+电源同表），补 1 字节解码、`[0x08]` ATVV/静音按属性句柄角色区分、采集器 1 字节键码放行与 1–5 字节兜底；A3 240B 帧按首帧 rms <1500 自动识别低灵敏度新批次，`用户增益+12 dB` 封顶 24 dB（旧热麦保持用户增益）。自动化 `passed`：`cargo fmt --all -- --check`、`cargo test -p sayall-core -p sayall-bth-etw-collector -p sayall-windows --lib`（core 121、collector 12、windows 913 passed/26 ignored）、`cargo check --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation`；同一套 Chromecast 修正在 2.0.23 本地包真机按键与语音出字 `passed`；本分支独立包与旧 A0/RC001/RC003 回归 `deferred`。
 
+## 语音输入：外部应用剪贴板兜底误触发导致文字重复上屏（2026-12-31）
+
+- [x] 根因（用户 2.0.7 诊断包 + 受控解密 `.rmlog`）：2.0.0 起的 `voice_clipboard_paste` 在语音会话结束后只要「剪贴板变了 + 有文本 + 前台未变」就补发 Ctrl+V，没判断输入法是否已直接上屏。用户输入法（其他工具 + 右 Alt、外部应用前台）收尾时既直接上屏又更新剪贴板，兜底在松键 1.1–1.4 秒后再贴一遍 → 重复上屏；升级前 1.9.95 无该模块、`service.log` 0 次服务注入；升级 2.0.7 后 3 个进程 10 次语音会话里 8 次 `inject=ok mods=0x01 count=1 hold_ms=40`，其中 pid 13064 的 session 19/20 两条 `voice_clipboard_fallback outcome=pasted target=external delivery=service` 与注入行 1:1 对应。详见 `Bugs/2026-12-31-voice-clipboard-fallback-external-duplicate-paste.md`。
+- [x] 修复 `crates/sayall-windows/src/voice_clipboard_paste.rs`：停止自动补粘贴（外部应用与无线麦自身测试框一律不贴）。`begin` 记下会话开始时前台窗口是否本进程；剪贴板出现 Unicode 文本时只记一行 `voice_clipboard_fallback outcome=skipped target=test_box|external reason=auto_paste_disabled`；`paste_foreground`（服务/SendInput Ctrl+V）移除——同一误判在测试框一样成立，且测试框当年的「已复制」已被 2026-12-22 根因修复覆盖。
+- [x] 修复 `crates/sayall-windows/src/diagnostic_bundle.rs`：导出诊断包在原有明文规则外，收集私有注入构建的加密会话日志（`sayall-windows-` 前缀 `.rmlog`，如 `sayall-windows-app-…rmlog` / `sayall-windows-helper-…rmlog`）；2.0.x 官方包只写 `.rmlog`，此前诊断包里没有任何现行应用日志。
+- [x] 文档：`Bugs/2026-12-31-voice-clipboard-fallback-external-duplicate-paste.md` 新建；`Testing/WindowsVoiceInputSettings.md` 第 8、9 条同步新预期与日志字样。
+- [x] 自动化 `passed`：`cargo fmt --all -- --check`；`cargo test -p sayall-windows --lib voice_clipboard` 3 passed（新增 `clipboard_change_never_auto_pastes_and_logs_target`）；`cargo test -p sayall-windows --lib diagnostic_bundle` 7 passed（覆盖 `.rmlog` 收集/拒绝与端到端入包）；`cargo test --workspace --no-fail-fast` 19 个测试目标 1297 passed / 28 ignored（唯一失败 `updater::tests::generated_manifest_preserves_rollout_for_tauri` 为本机缺 PowerShell 7 的环境限制，与本次改动无关）；`cargo check --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation` passed。
+- [ ] `deferred`：新版本安装包真机复验（同款输入法外部应用语音只上屏一次；外部应用与测试框出现 `outcome=skipped target=…` 诊断行、不再补发 Ctrl+V；直接上屏路径不受影响）。
+
+## 正式版更新灰度放量（对齐 Mac Sparkle phased rollout，2026-12-29）
+
+- [x] 正式版手动发现的更新在同进程、同通道、同版本的后台复查后仍可安装。切换通道、撤回、换版或取走安装候选时清除记录。
+- [x] 灰度间隔使用独立数值变量，清单回读校验整数类型，Rust 测试调用 pwsh 生成清单后用 Tauri 解析。
+- [x] 发布清单：`generate-updater-manifest.ps1` 新增 `-PhasedRolloutInterval`（默认 `86400` 秒，取值 `0` 或 1–9007199254740991；`0` 不写入字段 = 立即全量），`latest.json` 写入可选字段 `phased_rollout_interval` 并做 round-trip 自检；`windows-release.yml` 强制版本 Tag ref，按「dispatch 输入 > annotated tag 注释 `Phased-Rollout-Interval: <秒>` > 默认 `86400`」解析组间隔（打 tag 自动触发，紧急全量在 tag 注释里写 `Phased-Rollout-Interval: 0`）。
+- [x] 客户端：`check_app_update` 新增 `userInitiated` 参数（前端手动检查传 `true`）；正式版后台检查（启动/每日自动、设置页信息查询）按本地随机标识（`<app_config>/update-rollout.json`，不上传）+ 候选版本哈希分 7 组，`可见时间 = pub_date + 组号 × 间隔`，未到时间返回“已是最新”并写 `updater.check.rollout.deferred`；手动检查绕过（`rollout.bypass reason=user_initiated`）；预览通道不参与（`reason=preview_channel`）；字段缺失/0/非法值 fail-open 立即放行。
+- [x] 官网私有仓 `prepare-windows-update-feeds.mjs`：校验 `phased_rollout_interval` 为正整数 JS 安全整数，否则拒绝发布；合法值原样透传到 stable/preview 清单。
+- [x] 自动化 `passed`：`cargo test -p sayall-windows-app updater::tests` 17 passed / 1 ignored（新增 5 个灰度分组/延迟/绕过/持久化用例）；`cargo fmt --all -- --check`；`pnpm test` 68 文件 1092 passed；`pnpm exec vue-tsc --noEmit`；PS 5.1 夹具实测 `generate-updater-manifest.ps1` 默认 86400 / 43200 / 0 省略 / 6 类非法值拒绝、tag 注释解析 7/7；私有仓 `node --test scripts/prepare-windows-update-feeds.test.mjs` 12/12 passed。
+- [x] 本地更新测试实例 E2E `passed`（2026-12-29）：public-only release 测试实例（宿主 `edf5142a`，临时 config：http 端点 + CDP 9222，version 2.0.6，热缓存构建 2m56s）+ 本地 feed `127.0.0.1:8787` + CDP invoke：首启无状态文件建 `update-rollout.json`（随机 group 0 立即可见）、受控 group 6 后台 `rollout.deferred eligible_in_s=518399`、手动 `bypass reason=user_initiated`、预览 `bypass reason=preview_channel`、关预览恢复 deferred、过去 2 天 `eligible_in_s=345600`、满 6 天 available、字段缺失/字面 0 fail-open、重启后 group 6 持久 deferred；测试后 appdata 按备份还原（哈希一致）、已装 2.0.22 未动并重启。详见 [Testing/WindowsPhasedUpdateRollout.md](Testing/WindowsPhasedUpdateRollout.md)。
+- [ ] `deferred`：五组件注入安装包与真实 CDN/GitHub 端点发布验收（含安装版设置页手动按钮真实点击、真实 7 天逐组放量、状态文件损坏自愈
+：按键页「语音键无法使用」入口与排查卡曝光补记（2026-12-29）
+
+- [x] 背景：2.0.6 实验 C 日志（`experiment-c-after-20261229.rmlog`，受控解密）确认移除并重新扫描 CM591 适配器后仍 54/54 次完整发现为 4 条 GATT 路径 `gatt_status=3` + 第 5 条 selector `FromIdAsync` 无服务对象 → 根因定位为本次开机 Windows 配对/GATT 记录失效（非应用、非适配器设备节点、非遥控器）；详见 `Bugs/2026-12-26-rc003-reboot-gatt-access-denied.md`。
+- [x] 日志缺口 1：用户故障期间一直在按键页，排查卡只在连接页 → `ButtonsPage.vue` 遥控器信息卡片的状态行在同条件（`shouldShowAccessDeniedRepairHint`）下换成可点击入口「语音键无法使用，查看解决方法」（跳转连接页，不插行、不改变卡片高度），曝光记 `frontend event=access_denied_hint … detail=buttons_page`；样式 `.remote-info-card .remote-info-repair-link`、英文翻译同步。
+- [x] 日志缺口 2：打开连接页时卡片条件已满足（无 false→true 翻转）不补记曝光 → 连接页 `repair_hint` / `access_denied_hint` 曝光 `watch` 加 `immediate: true`；`LOGGING.md` 同步。
+- [x] GATT 服务对象生命周期加固（同 PR，非 #621 根因）：`gatt_discovery::service_from_all_services` 不匹配的服务、`voice_priority::connected_hid_devices` 判断 HID UUID 后的服务、`spawn_uncached_service_refresh` 的辅助 `BluetoothLEDevice` 补显式 `Close()`（Windows 会把未 Close 的 128-bit 服务记为 in use 导致后续 AccessDenied，公开同类：MS Q&A #909251 / bleak #1291 / universal_ble #400）；#621 首次失败发生在新进程 path1、早于这些路径，故非根因。正常路径返回值/逻辑不变，只释放原本被丢弃的对象。
+- [x] 自动化 `passed`：前端 `vitest run`（`--maxWorkers=2`）68 文件 **1095 passed**（`reconnect-repair-hint.test.ts` buttons 来源 detail；`ConnectionPage.test.ts` 首帧补记曝光；`ButtonsPage.test.ts` 入口展示/点击跳转/曝光事件与正常连接/普通重连不出现入口守卫；`ButtonsPage.styles.test.ts` 入口样式回归）；`vue-tsc --noEmit`、`vite build` 通过；Rust `cargo fmt --all -- --check`、`cargo test --workspace` **1290 passed / 0 failed / 28 ignored**（sayall-windows 884 passed / 26 ignored）、`cargo check --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation` 通过。
+- [ ] `deferred`：真实安装包里按键页入口与连接页排查卡的视觉/点击复核（低风险改动，未出包）。
+
 ## 切换深色模式：按键动作 + 组合动作步骤（对齐 Mac，2026-12-28）
 
 - [x] 按键页「系统与媒体」新增系统动作「切换深色模式」（`ButtonAction::ToggleDarkMode` / `toggle_dark_mode`，英文 `Toggle Dark Mode`，对齐 Mac `toggleDarkMode`）：动作选择芯片无固定快捷键提示，点击写入按键动作，动作格摘要显示「切换深色模式」，不可按住连发；经后台串行队列异步执行、不阻塞按键引擎线程，异步失败/受理失败写 `last_error`「切换深色模式失败：…」；`test_button_mapping` 命令（仿真/测试入口）同步执行一次切换并返回快照；`BUTTON_MAPPINGS_SCHEMA_VERSION` 8→9；个性化配置导出/导入与 Mac `toggleDarkMode` 互相转换。

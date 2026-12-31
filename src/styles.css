@@ -655,6 +655,23 @@ body.pointer-nav .theme-option:has(input:focus-visible) { outline: none; }
 .remote-info-status { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
 /* 按钮文案在「重新连接 / 连接中… / 立即连接」之间切换，锁个最小宽度避免卡片左右抖。 */
 .remote-info-card button { min-width: 84px; }
+/* 语音服务被 Windows 持续拒绝时替换状态行的可点击入口（issue #621）：等行高、不插行。 */
+.remote-info-card .remote-info-repair-link {
+  min-width: 0;
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--warning-text);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.remote-info-card .remote-info-repair-link:hover { text-decoration: underline; }
 /* 键位方案作用域条：固定在页头下，方案多时只滚动胶囊。
    2026-12-21：胶囊只展示一行并横向滚动（不换行、不显示滚动条）；鼠标悬停时
    普通滚轮由 ButtonsPage 映射为横向滚动。 */

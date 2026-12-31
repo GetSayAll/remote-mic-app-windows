@@ -13,19 +13,31 @@
 //!   `SAYALL_UPDATER_ENDPOINT` 可覆盖端点（release 构建强制 https，仅用于
 //!   本地/开发验证，正式配置不含任何 dangerous 开关）。
 //! - 超时：检查请求 30s；下载 20 分钟（安装器 ~10-20MB，慢速链路兜底）。
+//! - 正式版灰度放量：清单可选字段 `phased_rollout_interval`（秒）启用 7 组逐组
+//!   放量（组 0 在 `pub_date` 即可见，每组间隔该秒数，约 6 倍间隔全量）。仅后台
+//!   检查生效；手动"检查更新"与预览通道绕过；缺失或 0 = 立即全量放行。
 
 use crate::AppState;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_updater::{Error as UpdaterError, UpdaterExt};
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 const PROGRESS_EMIT_MIN_INTERVAL_BYTES: u64 = 128 * 1024;
 const ENDPOINT_OVERRIDE_ENV: &str = "SAYALL_UPDATER_ENDPOINT";
+/// 正式版灰度放量的清单可选字段（秒），对齐 Sparkle `phasedRolloutInterval` 语义。
+const PHASED_ROLLOUT_FIELD: &str = "phased_rollout_interval";
+/// 固定 7 组（对齐 Sparkle）：组 0 发布即见，之后每组晚一个间隔，约 6 倍间隔全量。
+const PHASED_ROLLOUT_GROUPS: u8 = 7;
+/// 上限取 JS 安全整数，保证官网 feed 脚本 JSON 往返不丢精度。
+const PHASED_ROLLOUT_MAX_INTERVAL_SECS: u64 = 9_007_199_254_740_991;
+/// 本地随机灰度组标识（永不上传）；独立小文件，不碰 settings.json 与其指纹断言。
+const UPDATE_ROLLOUT_STATE_FILE: &str = "update-rollout.json";
 // 稳定通道的 CDN → GitHub 顺序与 tauri.conf.json 的 updater.endpoints 一致；
 // 单元测试同时校验两处，避免配置漂移。显式分步检查是为了记录实际命中的来源。
 const STABLE_CDN_ENDPOINT: &str = "https://download.sayall.app/windows/channels/stable/latest.json";
@@ -335,15 +347,23 @@ fn check_result_is_current(counter: &AtomicU64, generation: u64) -> bool {
     counter.load(Ordering::SeqCst) == generation
 }
 
+fn lock_pending_update(
+    state: &AppState,
+) -> Result<std::sync::MutexGuard<'_, Option<PendingUpdate>>, String> {
+    state
+        .pending_update
+        .lock()
+        .map_err(|_| "更新状态异常，请重启应用后重试".to_owned())
+}
+
 fn up_to_date_info(
     app: &AppHandle,
     state: &AppState,
     generation: u64,
 ) -> Result<AppUpdateInfo, String> {
+    let mut pending = lock_pending_update(state)?;
     if check_result_is_current(&state.update_check_generation, generation) {
-        if let Ok(mut pending) = state.pending_update.lock() {
-            *pending = None;
-        }
+        *pending = None;
     }
     Ok(AppUpdateInfo {
         current_version: app.package_info().version.to_string(),
@@ -363,16 +383,197 @@ fn updater_error_class(error: &UpdaterError) -> &'static str {
     }
 }
 
+/// 从清单原始 JSON（`Update.raw_json`）读取灰度组间隔；缺失、0 或非法值都视为
+/// 不灰度（非法值 fail-open 放行更新，避免清单异常把用户永久卡在旧版本）。
+fn phased_rollout_interval(raw_json: &serde_json::Value) -> Option<u64> {
+    raw_json
+        .get(PHASED_ROLLOUT_FIELD)
+        .and_then(serde_json::Value::as_u64)
+        .filter(|seconds| (1..=PHASED_ROLLOUT_MAX_INTERVAL_SECS).contains(seconds))
+}
+
+/// 本地随机标识与候选版本一起哈希得到 0..7 组：版本变化会重新分组，且标识只存
+/// 本机、永不上传（对齐 Sparkle 的随机组标识语义）。
+fn phased_rollout_group(client_id: &str, version: &str) -> u8 {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(format!("{client_id}:{version}").as_bytes());
+    let mut first = [0u8; 8];
+    first.copy_from_slice(&digest[..8]);
+    (u64::from_le_bytes(first) % u64::from(PHASED_ROLLOUT_GROUPS)) as u8
+}
+
+fn phased_rollout_eligible_at(pub_date_unix: i64, group: u8, interval_secs: u64) -> i64 {
+    let offset = interval_secs.saturating_mul(u64::from(group));
+    let offset = i64::try_from(offset).unwrap_or(i64::MAX);
+    pub_date_unix.saturating_add(offset)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PhasedRolloutDeferral {
+    group: u8,
+    remaining_secs: u64,
+}
+
+/// 后台检查对候选版本的灰度判定：`Some` 表示尚未到本组放量时间、本次不提示；
+/// `None` 表示立即可见（未启用灰度 / 已到时间 / 清单缺少可用 `pub_date`）。
+fn phased_rollout_deferral(
+    raw_json: &serde_json::Value,
+    version: &str,
+    pub_date_unix: Option<i64>,
+    now_unix: i64,
+    client_id: &str,
+) -> Option<PhasedRolloutDeferral> {
+    let interval_secs = phased_rollout_interval(raw_json)?;
+    let pub_date_unix = pub_date_unix?;
+    let group = phased_rollout_group(client_id, version);
+    let eligible_at = phased_rollout_eligible_at(pub_date_unix, group, interval_secs);
+    (now_unix < eligible_at).then(|| PhasedRolloutDeferral {
+        group,
+        remaining_secs: eligible_at.saturating_sub(now_unix) as u64,
+    })
+}
+
+/// 手动放行状态和安装候选一起替换、清除或取走，不跨进程保存。
+pub(super) struct PendingUpdate {
+    update: tauri_plugin_updater::Update,
+    manually_offered: bool,
+}
+
+struct RolloutCheck {
+    user_initiated: bool,
+    include_prereleases: bool,
+}
+
+/// 后台复查仍须从当前清单重新取得同一版本，不能复用已撤回的安装包。
+fn rollout_bypass_reason(
+    user_initiated: bool,
+    include_prereleases: bool,
+    previous_manual: Option<&str>,
+    version: &str,
+) -> Option<&'static str> {
+    if user_initiated {
+        Some("user_initiated")
+    } else if include_prereleases {
+        Some("preview_channel")
+    } else if previous_manual == Some(version) {
+        Some("previous_manual")
+    } else {
+        None
+    }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct UpdateRolloutState {
+    client_id: String,
+}
+
+fn generate_rollout_client_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let high = std::hash::RandomState::new().build_hasher().finish();
+    let low = std::hash::RandomState::new().build_hasher().finish();
+    format!("{high:016x}{low:016x}")
+}
+
+fn load_rollout_client_id(path: &Path) -> Option<String> {
+    let contents = std::fs::read_to_string(path).ok()?;
+    let state: UpdateRolloutState = serde_json::from_str(&contents).ok()?;
+    let client_id = state.client_id.trim().to_owned();
+    (!client_id.is_empty()).then_some(client_id)
+}
+
+fn ensure_rollout_client_id_at(path: &Path) -> String {
+    if let Some(client_id) = load_rollout_client_id(path) {
+        return client_id;
+    }
+    let client_id = generate_rollout_client_id();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let state = UpdateRolloutState {
+        client_id: client_id.clone(),
+    };
+    let written = serde_json::to_string(&state)
+        .ok()
+        .map(|json| std::fs::write(path, json).is_ok())
+        .unwrap_or(false);
+    if !written {
+        note("check.rollout.state_write result=failed".to_owned());
+    }
+    client_id
+}
+
+fn ensure_rollout_client_id(app: &AppHandle) -> String {
+    match app.path().app_config_dir() {
+        Ok(directory) => ensure_rollout_client_id_at(&directory.join(UPDATE_ROLLOUT_STATE_FILE)),
+        Err(_error) => generate_rollout_client_id(),
+    }
+}
+
 fn finish_check(
     app: &AppHandle,
     state: &AppState,
     started: Instant,
     source: &str,
     generation: u64,
+    check: RolloutCheck,
     result: Result<Option<tauri_plugin_updater::Update>, UpdaterError>,
 ) -> Result<AppUpdateInfo, String> {
     match result {
         Ok(Some(update)) => {
+            let rollout_bypass = {
+                let pending = lock_pending_update(state)?;
+                let previous_manual = pending
+                    .as_ref()
+                    .filter(|candidate| candidate.manually_offered)
+                    .map(|candidate| candidate.update.version.as_str());
+                rollout_bypass_reason(
+                    check.user_initiated,
+                    check.include_prereleases,
+                    previous_manual,
+                    &update.version,
+                )
+            };
+            if let Some(interval_secs) = phased_rollout_interval(&update.raw_json) {
+                if let Some(reason) = rollout_bypass {
+                    note(format!(
+                        "check.rollout.bypass source={source} version={} interval_s={interval_secs} reason={reason}",
+                        update.version
+                    ));
+                } else if let Some(deferral) = phased_rollout_deferral(
+                    &update.raw_json,
+                    &update.version,
+                    update.date.map(|date| date.unix_timestamp()),
+                    unix_now(),
+                    &ensure_rollout_client_id(app),
+                ) {
+                    note(format!(
+                        "check.rollout.deferred source={source} version={} group={} interval_s={interval_secs} eligible_in_s={}",
+                        update.version, deferral.group, deferral.remaining_secs
+                    ));
+                    if check_result_is_current(&state.update_check_generation, generation) {
+                        note(format!(
+                            "check.ok source={source} available=false reason=phased_rollout took_ms={}",
+                            elapsed_ms(started)
+                        ));
+                    } else {
+                        note(format!(
+                            "check.ignored source={source} reason=superseded current={} latest={} took_ms={}",
+                            update.current_version,
+                            update.version,
+                            elapsed_ms(started)
+                        ));
+                    }
+                    return up_to_date_info(app, state, generation);
+                }
+            }
             let info = AppUpdateInfo {
                 current_version: update.current_version.clone(),
                 available: true,
@@ -380,6 +581,7 @@ fn finish_check(
                 notes: update.body.clone(),
                 date: update.date.map(|date| date.to_string()),
             };
+            let mut pending = lock_pending_update(state)?;
             if check_result_is_current(&state.update_check_generation, generation) {
                 note(format!(
                     "check.ok source={source} available=true current={} latest={} took_ms={}",
@@ -387,10 +589,10 @@ fn finish_check(
                     update.version,
                     elapsed_ms(started)
                 ));
-                *state
-                    .pending_update
-                    .lock()
-                    .map_err(|_error| "更新状态异常，请重启应用后重试".to_owned())? = Some(update);
+                *pending = Some(PendingUpdate {
+                    update,
+                    manually_offered: !check.include_prereleases && rollout_bypass.is_some(),
+                });
             } else {
                 note(format!(
                     "check.ignored source={source} reason=superseded current={} latest={} took_ms={}",
@@ -430,6 +632,7 @@ fn finish_check(
 pub async fn check_app_update(
     app: AppHandle,
     state: State<'_, AppState>,
+    user_initiated: bool,
 ) -> Result<AppUpdateInfo, String> {
     let started = Instant::now();
     let generation = next_check_generation(&state.update_check_generation);
@@ -446,6 +649,12 @@ pub async fn check_app_update(
     } else {
         "stable"
     };
+    // 灰度放量只约束后台检查（启动/每日自动检查、设置页信息查询）：手动"检查更新"
+    // 绕过；预览通道不参与（Windows 预览用户同样自动检查，需立即看到预览版）。
+    let check = RolloutCheck {
+        user_initiated,
+        include_prereleases,
+    };
     let platform = Arc::clone(&state.platform);
 
     if let Some(endpoint) = resolve_endpoint_override()? {
@@ -457,6 +666,7 @@ pub async fn check_app_update(
             started,
             "override",
             generation,
+            check,
             updater.check().await,
         );
     }
@@ -467,9 +677,15 @@ pub async fn check_app_update(
     if include_prereleases {
         let updater = build_updater(&app, Arc::clone(&platform), Some(preview_cdn_url()))?;
         match updater.check().await {
-            Ok(update) => {
-                finish_check(&app, &state, started, "preview-cdn", generation, Ok(update))
-            }
+            Ok(update) => finish_check(
+                &app,
+                &state,
+                started,
+                "preview-cdn",
+                generation,
+                check,
+                Ok(update),
+            ),
             Err(error) => {
                 note(format!(
                     "check.fallback channel=preview from=cdn to=github reason={} took_ms={}",
@@ -485,6 +701,7 @@ pub async fn check_app_update(
                             started,
                             "preview-github",
                             generation,
+                            check,
                             updater.check().await,
                         )
                     }
@@ -498,7 +715,15 @@ pub async fn check_app_update(
     } else {
         let updater = build_updater(&app, Arc::clone(&platform), Some(stable_cdn_url()))?;
         match updater.check().await {
-            Ok(update) => finish_check(&app, &state, started, "stable-cdn", generation, Ok(update)),
+            Ok(update) => finish_check(
+                &app,
+                &state,
+                started,
+                "stable-cdn",
+                generation,
+                check,
+                Ok(update),
+            ),
             Err(error) => {
                 note(format!(
                     "check.fallback channel=stable from=cdn to=github reason={} took_ms={}",
@@ -512,6 +737,7 @@ pub async fn check_app_update(
                     started,
                     "stable-github",
                     generation,
+                    check,
                     updater.check().await,
                 )
             }
@@ -561,6 +787,12 @@ pub async fn set_app_update_preferences(
         ));
         "保存预览版更新设置失败，请稍后重试".to_owned()
     })?;
+    // 与前端通道切换同步，在新检查开始前作废旧请求和手动放行记录。
+    {
+        let mut pending = lock_pending_update(&state)?;
+        next_check_generation(&state.update_check_generation);
+        *pending = None;
+    }
     note(format!(
         "preference.save result=ok include_prereleases={include_prereleases}"
     ));
@@ -572,18 +804,18 @@ pub async fn set_app_update_preferences(
 #[tauri::command]
 pub async fn install_app_update(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let started = Instant::now();
-    let mut update = state
-        .pending_update
-        .lock()
-        .map_err(|_error| {
+    let mut update = {
+        let mut pending = lock_pending_update(&state).inspect_err(|_| {
             note("install.fail stage=state_lock error_domain=state error_code=lock_failed reason=pending_update_unavailable retryable=true".to_owned());
-            "更新状态异常，请重启应用后重试".to_owned()
-        })?
-        .take()
-        .ok_or_else(|| {
+        })?;
+        let candidate = pending.take().ok_or_else(|| {
             note("install.fail stage=no_pending_update".to_owned());
             "请先检查更新，再下载安装".to_owned()
         })?;
+        // 取走后不允许在途复查重新写入该候选。
+        next_check_generation(&state.update_check_generation);
+        candidate.update
+    };
     note(format!("install.start version={}", update.version));
     // 下载整体超时（check 的超时不作用于下载请求）。
     update.timeout = Some(DOWNLOAD_TIMEOUT);
@@ -799,6 +1031,204 @@ mod tests {
         assert!(!release_not_found_counts_as_up_to_date(
             &UpdaterError::EmptyEndpoints
         ));
+    }
+
+    // 使用发布流程的 pwsh 和真实清单生成器，避免手写 JSON 掩盖类型转换错误。
+    #[test]
+    fn generated_manifest_preserves_rollout_for_tauri() {
+        let root = std::env::temp_dir().join(format!(
+            "sayall-manifest-{}-{}",
+            std::process::id(),
+            generate_rollout_client_id()
+        ));
+        let bundle = root.join("target/release/bundle/nsis");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::create_dir_all(root.join("src-tauri")).unwrap();
+        std::fs::write(
+            root.join("src-tauri/tauri.conf.json"),
+            r#"{"version":"1.2.3"}"#,
+        )
+        .unwrap();
+        std::fs::write(bundle.join("SayAll_1.2.3_x64-setup.exe"), "test").unwrap();
+        std::fs::write(bundle.join("SayAll_1.2.3_x64-setup.exe.sig"), "sig").unwrap();
+        let script =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/generate-updater-manifest.ps1");
+        let output = std::process::Command::new("pwsh")
+            .args(["-NoProfile", "-NonInteractive", "-File"])
+            .arg(script)
+            .args(["-Tag", "v1.2.3", "-RepositoryRoot"])
+            .arg(&root)
+            .output()
+            .expect("需要发布流程所用的 PowerShell 7 (pwsh)");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let bytes = std::fs::read(root.join("artifacts/windows-release/latest.json")).unwrap();
+        let raw: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let release: tauri_plugin_updater::RemoteRelease = serde_json::from_slice(&bytes).unwrap();
+        assert!(release.pub_date.is_some());
+        assert_eq!(phased_rollout_interval(&raw), Some(86_400));
+    }
+
+    #[test]
+    fn phased_rollout_interval_accepts_only_positive_safe_integers() {
+        assert_eq!(phased_rollout_interval(&serde_json::json!({})), None);
+        assert_eq!(
+            phased_rollout_interval(&serde_json::json!({ "phased_rollout_interval": 0 })),
+            None
+        );
+        assert_eq!(
+            phased_rollout_interval(&serde_json::json!({ "phased_rollout_interval": 86400 })),
+            Some(86_400)
+        );
+        assert_eq!(
+            phased_rollout_interval(&serde_json::json!({
+                "phased_rollout_interval": PHASED_ROLLOUT_MAX_INTERVAL_SECS
+            })),
+            Some(PHASED_ROLLOUT_MAX_INTERVAL_SECS)
+        );
+        for invalid in [
+            serde_json::json!(PHASED_ROLLOUT_MAX_INTERVAL_SECS + 1),
+            serde_json::json!(-5),
+            serde_json::json!(1.5),
+            serde_json::json!("86400"),
+            serde_json::json!(null),
+        ] {
+            assert_eq!(
+                phased_rollout_interval(&serde_json::json!({ "phased_rollout_interval": invalid })),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn phased_rollout_group_is_stable_and_reassigns_per_version() {
+        let client_id = "0123456789abcdef0123456789abcdef";
+        let first = phased_rollout_group(client_id, "2.0.7");
+        assert_eq!(first, phased_rollout_group(client_id, "2.0.7"));
+        assert!(first < PHASED_ROLLOUT_GROUPS);
+        let groups: std::collections::BTreeSet<u8> = (0..70)
+            .map(|patch| phased_rollout_group(client_id, &format!("2.0.{patch}")))
+            .collect();
+        assert!(groups.len() >= 5, "不同版本应重新分组：{groups:?}");
+    }
+
+    #[test]
+    fn phased_rollout_defers_until_group_window_opens() {
+        let client_id = "rollout-client";
+        let version = "2.0.7";
+        let raw = serde_json::json!({ "phased_rollout_interval": 86400 });
+        let group = phased_rollout_group(client_id, version);
+        let pub_date_unix = 1_800_000_000i64;
+        let eligible_at = phased_rollout_eligible_at(pub_date_unix, group, 86_400);
+        assert_eq!(eligible_at, pub_date_unix + i64::from(group) * 86_400);
+
+        let before_release = pub_date_unix - 1;
+        let deferral = phased_rollout_deferral(
+            &raw,
+            version,
+            Some(pub_date_unix),
+            before_release,
+            client_id,
+        )
+        .expect("发布前本组必然尚未放量");
+        assert_eq!(deferral.group, group);
+        assert_eq!(
+            deferral.remaining_secs,
+            u64::try_from(eligible_at - before_release).expect("剩余秒数非负")
+        );
+        assert!(phased_rollout_deferral(
+            &raw,
+            version,
+            Some(pub_date_unix),
+            eligible_at - 1,
+            client_id
+        )
+        .is_some());
+        assert_eq!(
+            phased_rollout_deferral(&raw, version, Some(pub_date_unix), eligible_at, client_id),
+            None
+        );
+
+        // 未启用/字段非法/缺 pub_date 时直接放行（fail-open）。
+        assert_eq!(
+            phased_rollout_deferral(
+                &serde_json::json!({}),
+                version,
+                Some(pub_date_unix),
+                pub_date_unix,
+                client_id
+            ),
+            None
+        );
+        assert_eq!(
+            phased_rollout_deferral(
+                &serde_json::json!({ "phased_rollout_interval": 0 }),
+                version,
+                Some(pub_date_unix),
+                pub_date_unix,
+                client_id
+            ),
+            None
+        );
+        assert_eq!(
+            phased_rollout_deferral(&raw, version, None, pub_date_unix, client_id),
+            None
+        );
+    }
+
+    #[test]
+    fn rollout_bypass_applies_to_manual_checks_and_preview_channel() {
+        assert_eq!(
+            rollout_bypass_reason(true, false, None, "2.0.7"),
+            Some("user_initiated")
+        );
+        assert_eq!(
+            rollout_bypass_reason(true, true, None, "2.0.7"),
+            Some("user_initiated")
+        );
+        assert_eq!(
+            rollout_bypass_reason(false, true, None, "2.0.7"),
+            Some("preview_channel")
+        );
+        assert_eq!(rollout_bypass_reason(false, false, None, "2.0.7"), None);
+    }
+
+    #[test]
+    fn background_checks_keep_only_the_same_manual_candidate() {
+        let previous = Some("2.0.7");
+        assert_eq!(
+            rollout_bypass_reason(false, false, previous, "2.0.7"),
+            Some("previous_manual")
+        );
+        assert_eq!(rollout_bypass_reason(false, false, previous, "2.0.8"), None);
+        // 切换通道、撤回或取走安装候选后没有可沿用的手动记录。
+        assert_eq!(rollout_bypass_reason(false, false, None, "2.0.7"), None);
+    }
+
+    #[test]
+    fn rollout_client_id_persists_and_recovers_from_invalid_state() {
+        let directory = std::env::temp_dir().join(format!(
+            "sayall-rollout-state-{}-persist",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        let path = directory.join(UPDATE_ROLLOUT_STATE_FILE);
+        let first = ensure_rollout_client_id_at(&path);
+        assert!(!first.is_empty());
+        assert_eq!(ensure_rollout_client_id_at(&path), first);
+        std::fs::write(&path, "{not-json").expect("写入损坏状态");
+        let regenerated = ensure_rollout_client_id_at(&path);
+        assert!(!regenerated.is_empty());
+        assert_eq!(ensure_rollout_client_id_at(&path), regenerated);
+
+        let blocked_parent = directory.join("blocked");
+        std::fs::write(&blocked_parent, "file").expect("构造不可写父路径");
+        let fallback = ensure_rollout_client_id_at(&blocked_parent.join(UPDATE_ROLLOUT_STATE_FILE));
+        assert!(!fallback.is_empty());
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     /// 用户可见文案不得包含技术文本（原始错误只进诊断日志）。

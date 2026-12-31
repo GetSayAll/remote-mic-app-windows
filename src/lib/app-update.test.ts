@@ -19,7 +19,7 @@ vi.mock("./frontend-diagnostics", async (importOriginal) => {
   return { ...actual, reportFrontendEvent: vi.fn() };
 });
 
-const checkAppUpdate = vi.fn<() => Promise<AppUpdateInfo>>();
+const checkAppUpdate = vi.fn<(userInitiated?: boolean) => Promise<AppUpdateInfo>>();
 const installAppUpdate = vi.fn<() => Promise<void>>();
 const getAppUpdatePreferences = vi.fn();
 const setAppUpdatePreferences = vi.fn();
@@ -35,7 +35,7 @@ vi.mock("./bridge", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./bridge")>();
   return {
     ...actual,
-    checkAppUpdate: () => checkAppUpdate(),
+    checkAppUpdate: (userInitiated?: boolean) => checkAppUpdate(userInitiated),
     getAppUpdatePreferences: () => getAppUpdatePreferences(),
     installAppUpdate: () => installAppUpdate(),
     setAppUpdatePreferences: (includePrereleases: boolean) =>
@@ -131,6 +131,26 @@ describe("app update shared state", () => {
     expect(secondResolved).toBe(true);
     expect(includePrereleases.value).toBe(true);
     expect(preferenceBusy.value).toBe(false);
+  });
+
+  it("仅手动检查传 userInitiated=true 绕过灰度，后台与信息检查不绕过", async () => {
+    checkAppUpdate.mockResolvedValue(noUpdateInfo);
+    const { check, refreshUpdateInformation, runAutomaticUpdateCheck } = useAppUpdate();
+
+    await check(true);
+    expect(checkAppUpdate).toHaveBeenLastCalledWith(true);
+
+    resetAppUpdateForTests();
+    await check(false);
+    expect(checkAppUpdate).toHaveBeenLastCalledWith(false);
+
+    resetAppUpdateForTests();
+    await runAutomaticUpdateCheck();
+    expect(checkAppUpdate).toHaveBeenLastCalledWith(false);
+
+    resetAppUpdateForTests();
+    await refreshUpdateInformation();
+    expect(checkAppUpdate).toHaveBeenLastCalledWith(false);
   });
 
   it("手动检查发现新版本：进入 available 且横幅可见", async () => {

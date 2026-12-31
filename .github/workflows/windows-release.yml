@@ -1,18 +1,27 @@
 name: Windows Release
 
 # 正式发布管线（应用内更新通道）：
-# 1. push 形如 v0.2.0 的 tag 触发；
+# 1. push 形如 v0.2.0 的 tag 触发；紧急全量版本打 annotated tag 时在注释写一行
+#    `Phased-Rollout-Interval: 0`（或 workflow_dispatch 输入覆盖）即可跳过灰度；
 # 2. 用仓库 Secret TAURI_SIGNING_PRIVATE_KEY 构建 minisign 签名的 NSIS 安装器
 #    （缺 Secret 直接失败——禁止用一次性密钥发布正式更新包）；
 # 3. 官方完整包不在这里编译私有源码：从私有仓该版本的 Release 资产下载预编译
 #    应用二进制（SHA-256 pin 在 config/windows-private-dependency.json），校验
 #    后由本流程打包成安装器并签名；公开源码单独构建时仍走公开兼容层；
 # 4. 生成 latest.json（updater 静态清单）并把资产重命名为纯 ASCII 文件名；
+#    正式版默认写入 phased_rollout_interval=86400（7 组、每组 24 小时，约 6 天全量）；
 # 5. 创建 DRAFT Release 并挂载资产——人工核对后点 Publish 才对全量用户生效
 #    （releases/latest/download/latest.json 只统计已发布的稳定 Release）。
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      phased_rollout_interval:
+        description: "可选覆盖：正式版灰度组间隔（秒）；0 = 紧急版本立即全量放行。留空 = 读取 tag 注释 Phased-Rollout-Interval，否则默认 86400（7 组约 6 天全量）"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
@@ -21,11 +30,50 @@ jobs:
   release:
     runs-on: windows-latest
     steps:
+      - name: Require version tag ref
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -notmatch '^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw "Windows Release 只能从版本 Tag 触发（push tag，或 workflow_dispatch 使用 --ref <版本 tag>）"
+          }
+
       - uses: actions/checkout@v4
         with:
           # The pinned private artifact records the public host commit; the
           # verifier diffs that commit against HEAD, so the history must exist.
           fetch-depth: 0
+
+      # 灰度组间隔优先级：workflow_dispatch 显式输入 > annotated tag 注释
+      # `Phased-Rollout-Interval: <秒>` > 默认 86400。打 tag 会自动触发本流程，
+      # 所以紧急全量必须在 tag 上表达（不能等自动 run 开始后再 dispatch）。
+      - name: Resolve phased rollout interval
+        id: rollout
+        shell: pwsh
+        env:
+          PHASED_ROLLOUT_INPUT: ${{ inputs.phased_rollout_interval }}
+        run: |
+          $interval = "$env:PHASED_ROLLOUT_INPUT".Trim()
+          if ([string]::IsNullOrWhiteSpace($interval)) {
+            $tag = $env:GITHUB_REF_NAME
+            # Actions 的 pwsh 默认 ErrorActionPreference=Stop，原生命令 stderr 会直接抛。
+            $previousPreference = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            $type = (& git cat-file -t "refs/tags/$tag" 2>$null)
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($type)) {
+              & git fetch --force --no-tags origin "+refs/tags/${tag}:refs/tags/${tag}" 2>$null | Out-Null
+              $type = (& git cat-file -t "refs/tags/$tag" 2>$null)
+            }
+            $ErrorActionPreference = $previousPreference
+            if ($type -eq "tag") {
+              $annotation = (& git tag -l --format="%(contents)" $tag) -join "`n"
+              if ($annotation -match '(?m)^Phased-Rollout-Interval:\s*(\S+)\s*$') {
+                $interval = $Matches[1]
+              }
+            }
+            if ([string]::IsNullOrWhiteSpace($interval)) { $interval = "86400" }
+          }
+          Write-Host "Phased rollout interval: $interval"
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "interval=$interval`n")
 
       - uses: pnpm/action-setup@v4
         with:
@@ -87,7 +135,9 @@ jobs:
 
       - name: Generate updater manifest and stage release assets
         shell: pwsh
-        run: ./scripts/generate-updater-manifest.ps1 -Tag $env:GITHUB_REF_NAME
+        env:
+          PHASED_ROLLOUT_INTERVAL: ${{ steps.rollout.outputs.interval }}
+        run: ./scripts/generate-updater-manifest.ps1 -Tag $env:GITHUB_REF_NAME -PhasedRolloutInterval $env:PHASED_ROLLOUT_INTERVAL
 
       - name: Verify official public release boundary
         shell: pwsh

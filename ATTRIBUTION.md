@@ -379,6 +379,7 @@
 - **NSIS 与既有安装器门禁的相互作用**：updater 以 `/P`（passive）+ `/UPDATE` 运行，既有 installer-hooks.nsh 的 PREINSTALL SemVer 降级门禁照常生效（升级路径不受影响）；POSTINSTALL 的 VB-CABLE 提示在 passive（非 Silent）模式下仍会弹出——仅影响未装 VB-CABLE 的用户，与首装行为一致，保留。
 - **预览版通道（2026-09-08 增补）**：Tauri 官方 Runtime Configuration 文档明确支持通过 `UpdaterBuilder::endpoints` 在运行时选择 stable/beta 等独立通道；本仓库据此保持默认稳定端点不变，仅在用户显式开启“检查预览版更新”后覆盖端点。GitHub Releases 页面公开提供标准 Atom feed（`releases.atom`），包含已发布的正式版与 Pre-release、排除 Draft；实现从本仓库 feed 的 `alternate` 链接读取 SemVer tag，选择最高版本并自行构造本仓库 `https://github.com/GetSayAll/remote-mic-app-windows/releases/download/<tag>/latest.json`，避开匿名 REST API 每 IP 60 次/小时限流。最终安装包仍由 Tauri minisign 强制验签。2026-11-30 起预览通道优先读取 CDN 固定清单，CDN 检查失败后才走上述 GitHub Atom 回退。
 - **CDN 固定通道（2026-11-30 增补）**：复用同产品官网私有仓库 `sayall-download` Cloudflare Worker 的既有 Mac 方案（固定 `download.sayall.app/<platform>/channels/...` 入口、版本化资产白名单代理、R2 摘要镜像）；本仓库只参考架构与 URL 契约，未复制其代码。Windows 清单在官网构建时由 `prepare-windows-update-feeds.mjs` 从公开 GitHub Release 生成并改写安装包 URL；`publish-release-assets.mjs` 同步 Windows 安装器到 R2。客户端保留 GitHub 回退，最终安装包仍由 Tauri minisign 强制验签。
+- **正式版灰度放量（2026-12-29 增补）**：语义对照 Sparkle 官方文档 "Phased group rollouts"（`sparkle:phasedRolloutInterval`：固定 7 组、组间隔秒、`pubDate` 起逐组放量、手动检查不生效、客户端随机组标识不上传）以及公开仓 `HD838A/remote-mic-app` PR #1478/#1480 的接入说明。Tauri updater 无内置灰度，本仓库在 `src-tauri/src/updater.rs` 自行实现等价语义（清单可选字段 `phased_rollout_interval`、本机随机标识与版本哈希分组、只约束后台检查、手动检查与预览通道绕过、0/缺失全量）；只参考公开文档语义，未复制 Sparkle 源码。
 
 ## HID 访问模式与免驱动捕获调研来源（2026-09-23，RC003 三键免驱动专项）
 
