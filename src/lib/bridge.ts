@@ -160,7 +160,7 @@ export type ConnectionPhase =
 
 export type VoiceSessionState = "idle" | "streaming" | "draining";
 
-export type RemoteModel = "rc001" | "rc003" | "unknown";
+export type RemoteModel = "rc001" | "rc003" | "chromecast" | "unknown";
 
 export type AudioPhase =
   | "unconfigured"
@@ -224,7 +224,10 @@ export type RemoteButton =
   | "power"
   | "volume_mute"
   | "volume_up"
-  | "volume_down";
+  | "volume_down"
+  | "youtube"
+  | "netflix"
+  | "input";
 
 export type ButtonTrigger = "single" | "double" | "long";
 
@@ -2573,6 +2576,26 @@ export async function setVoiceHoldHotkey(hotkey: KeyChord | null): Promise<KeyCh
  */
 export type VoiceInputTool = "vokie" | "typeless" | "other";
 
+/** Chromecast 语音键的触发方式：点按开关（默认）或按住说话。 */
+export type ChromecastVoiceMode = "toggle" | "hold";
+
+export async function getChromecastVoiceMode(): Promise<ChromecastVoiceMode> {
+  if (!isTauriRuntime()) {
+    return "toggle";
+  }
+  return invoke<ChromecastVoiceMode>("get_chromecast_voice_mode");
+}
+
+export async function setChromecastVoiceMode(
+  mode: ChromecastVoiceMode,
+): Promise<ChromecastVoiceMode> {
+  if (!isTauriRuntime()) {
+    return mode;
+  }
+  const saved = await invoke<ChromecastVoiceMode>("set_chromecast_voice_mode", { mode });
+  return saved ?? mode;
+}
+
 export async function getVoiceInputTool(): Promise<VoiceInputTool | null> {
   if (!isTauriRuntime()) {
     return null;
@@ -2940,6 +2963,7 @@ export function remoteModelLabel(model: RemoteModel): string {
     {
       rc001: "小米蓝牙语音遥控器 2",
       rc003: "小米蓝牙语音遥控器 2 Pro",
+      chromecast: "Chromecast 语音遥控器",
       unknown: "连接后显示",
     }[model],
   );
@@ -2998,6 +3022,15 @@ export const buttonLabels: Record<RemoteButton, string> = {
   get volume_down() {
     return t("音量−");
   },
+  get youtube() {
+    return "YouTube";
+  },
+  get netflix() {
+    return "Netflix";
+  },
+  get input() {
+    return t("输入源");
+  },
 };
 
 export function buttonLabel(button: RemoteButton): string {
@@ -3044,6 +3077,15 @@ export const buttonFullLabels: Record<RemoteButton, string> = {
   },
   get volume_down() {
     return t("音量 −");
+  },
+  get youtube() {
+    return "YouTube 键";
+  },
+  get netflix() {
+    return "Netflix 键";
+  },
+  get input() {
+    return t("信源键");
   },
 };
 
@@ -3093,7 +3135,7 @@ export function shortcutCapability(
   trigger: ButtonTrigger,
   _model: RemoteModel,
 ): ShortcutCapability {
-  if (button === "power") {
+  if (button === "power" || button === "youtube" || button === "netflix" || button === "input") {
     return "all";
   }
   if (button === "menu" || button === "tv") {

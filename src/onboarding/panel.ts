@@ -25,7 +25,7 @@ export interface SideCheckRow {
   value?: string;
 }
 
-export type SideVisual = "remote" | "remote-rc001" | "app" | "done";
+export type SideVisual = "remote" | "remote-rc001" | "remote-chromecast" | "app" | "done";
 
 export interface SidePanel {
   visual: SideVisual;
@@ -70,9 +70,10 @@ export interface SidePanelContext {
   mappingSuspended: boolean;
 }
 
-/** 右栏插图跟随所选实体控制来源：小米 2 / 2 Pro 各用各的真机图。 */
+/** 右栏插图跟随所选实体控制来源：小米 2 / 2 Pro / Chromecast 各用各的真机图。 */
 function sourceVisual(source: OnboardingControlSource | null): SideVisual {
   if (source === "xiaomi_rc001") return "remote-rc001";
+  if (source === "chromecast") return "remote-chromecast";
   return "remote";
 }
 

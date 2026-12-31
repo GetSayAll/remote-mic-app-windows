@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { buttonLabel, type RemoteButton } from "../../lib/bridge";
+import { buttonLabel, type RemoteButton, type RemoteModel } from "../../lib/bridge";
 import { t } from "../../lib/i18n";
-import { ONBOARDING_CONTROL_BUTTONS, isOnboardingControlButton } from "../control-buttons";
+import { onboardingControlButtonsForModel } from "../control-buttons";
 
 const props = defineProps<{
   observed: Array<{ button: RemoteButton; count: number }>;
   voiceKeyMistake: boolean;
+  /** 当前连接的遥控器型号：Chromecast 展示其专属按键清单；其余沿用小米清单。 */
+  remoteModel?: RemoteModel | null;
   /** 构建期扩展来源可覆盖步骤文案。 */
   copy?: {
     title?: string;
@@ -16,23 +18,28 @@ const props = defineProps<{
 }>();
 
 const title = computed(() => props.copy?.title ?? t("按一下遥控器的普通按键"));
-const lede = computed(
-  () =>
-    props.copy?.lede ??
-    t("请用遥控器上除语音键以外的按键，按 3 个不同的键（比如 主页、OK 或方向键）。这一步只看按键能不能用，不会执行你以前配置的动作。"),
+const defaultLede = computed(() =>
+  props.remoteModel === "chromecast"
+    ? t(
+        "请用 Chromecast 语音遥控器上除语音键以外的按键，按 3 个不同的键（比如方向、确定、返回或主页）。这一步只看按键能不能用，不会执行你以前配置的动作。",
+      )
+    : t(
+        "请用遥控器上除语音键以外的按键，按 3 个不同的键（比如 主页、OK 或方向键）。这一步只看按键能不能用，不会执行你以前配置的动作。",
+      ),
 );
+const lede = computed(() => props.copy?.lede ?? defaultLede.value);
 const emptyHint = computed(
   () => props.copy?.emptyHint ?? t("还没有收到按键；按一下遥控器上的任意普通按键开始。"),
 );
 
-/** 固定展示顺序（见 `control-buttons.ts`）：静音键不参与本步骤。 */
-const BUTTON_ORDER = ONBOARDING_CONTROL_BUTTONS;
+/** 按当前型号取固定展示顺序；展示与计数共用同一份清单。 */
+const buttonOrder = computed(() => onboardingControlButtonsForModel(props.remoteModel));
 
 const observedButtons = computed(
   () =>
     new Set(
       props.observed
-        .filter((item) => isOnboardingControlButton(item.button))
+        .filter((item) => buttonOrder.value.includes(item.button))
         .map((item) => item.button),
     ),
 );
@@ -47,7 +54,7 @@ const distinctCount = computed(() => Math.min(3, observedCount.value));
 
     <div class="onboarding-btnchips">
       <span
-        v-for="button in BUTTON_ORDER"
+        v-for="button in buttonOrder"
         :key="button"
         class="onboarding-bchip"
         :class="{ hit: observedButtons.has(button) }"

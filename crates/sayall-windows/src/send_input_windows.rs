@@ -393,7 +393,7 @@ impl SendInputRuntime {
                     wScan: 0,
                     dwFlags: KEYBD_EVENT_FLAGS(KEYEVENTF_KEYUP.0),
                     time: 0,
-                    dwExtraInfo: 0,
+                    dwExtraInfo: crate::send_input::SAYALL_INJECTED_EXTRA_INFO,
                 },
             },
         };
@@ -445,7 +445,7 @@ fn send_neutral_key_edge(up: bool) -> Result<usize, String> {
                     KEYBD_EVENT_FLAGS(0)
                 },
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: crate::send_input::SAYALL_INJECTED_EXTRA_INFO,
             },
         },
     };
@@ -609,7 +609,7 @@ fn build_input(event: PlannedKeyEvent) -> INPUT {
                 wScan: scan_code,
                 dwFlags: flags,
                 time: 0,
-                dwExtraInfo: 0,
+                dwExtraInfo: crate::send_input::SAYALL_INJECTED_EXTRA_INFO,
             },
         },
     }

@@ -9,7 +9,11 @@ use thiserror::Error;
 pub enum PipelineOutput {
     Ready(AtvvCapabilities),
     MicrophoneOpenRequested,
+    MicrophoneOpenError {
+        code: u16,
+    },
     StreamStarted {
+        interaction: Option<u8>,
         session_id: u8,
         generation: u64,
     },
@@ -18,6 +22,7 @@ pub enum PipelineOutput {
         samples: Vec<i16>,
     },
     StreamStopped {
+        reason: u8,
         session_id: u8,
         generation: u64,
         discarded_partial_bytes: usize,
@@ -40,6 +45,9 @@ pub struct AtvvVoicePipeline {
     decoder: ImaAdpcmDecoder,
     pending_sync: Option<(i16, u8)>,
     gain_db: f32,
+    /// A3 240 字节帧批次：首次原始帧判定为低灵敏度/干净流（FW 26.0）还是
+    /// 旧款热麦（33 Hz 嗡声底噪），本流内沿用同一增益补偿。
+    a3_quiet_microphone: Option<bool>,
 }
 
 impl Default for AtvvVoicePipeline {
@@ -51,6 +59,7 @@ impl Default for AtvvVoicePipeline {
             decoder: ImaAdpcmDecoder::default(),
             pending_sync: None,
             gain_db: 0.0,
+            a3_quiet_microphone: None,
         }
     }
 }
@@ -91,6 +100,9 @@ impl AtvvVoicePipeline {
                 self.require_capabilities()?;
                 Ok(PipelineOutput::MicrophoneOpenRequested)
             }
+            AtvvControlEvent::MicrophoneOpenError { code } => {
+                Ok(PipelineOutput::MicrophoneOpenError { code })
+            }
             AtvvControlEvent::StreamStarted {
                 interaction,
                 codec,
@@ -112,14 +124,16 @@ impl AtvvVoicePipeline {
                 self.accumulator.reset();
                 self.pending_sync = None;
                 self.decoder.reset(0, 0);
+                self.a3_quiet_microphone = None;
                 self.session
                     .apply(VoiceSessionEvent::StreamStarted { session_id })?;
                 Ok(PipelineOutput::StreamStarted {
+                    interaction,
                     session_id,
                     generation: self.session.generation(),
                 })
             }
-            AtvvControlEvent::StreamStopped => {
+            AtvvControlEvent::StreamStopped { reason } => {
                 let session_id = self
                     .session
                     .session_id()
@@ -130,6 +144,7 @@ impl AtvvVoicePipeline {
                 self.session
                     .apply(VoiceSessionEvent::StreamStopped { session_id })?;
                 Ok(PipelineOutput::StreamStopped {
+                    reason,
                     session_id,
                     generation: self.session.generation(),
                     discarded_partial_bytes,
@@ -168,7 +183,23 @@ impl AtvvVoicePipeline {
                     .reset(i32::from(predictor), i32::from(step_index));
             }
             let decoded = self.decoder.decode(&frame);
-            samples.extend(process_pcm(&decoded, self.gain_db));
+            let applied_gain_db = if frame_size >= 240 {
+                // 旧款 A3 是热麦（原始底噪约 -20 dBFS，带 33 Hz 嗡声），沿用
+                // 用户增益即可；FW 26.0 新批次是低灵敏度干净流（底噪约
+                // -50 dBFS），同一 12 dB 用户增益下电平过低，按首帧原始电平
+                // 区分后补 +12 dB 并封顶 24 dB。
+                let quiet = *self
+                    .a3_quiet_microphone
+                    .get_or_insert_with(|| a3_raw_frame_is_quiet(&decoded));
+                if quiet {
+                    (self.gain_db + 12.0).min(24.0)
+                } else {
+                    self.gain_db
+                }
+            } else {
+                self.gain_db
+            };
+            samples.extend(process_pcm(&decoded, applied_gain_db));
         }
         self.session.apply(VoiceSessionEvent::AudioAccepted {
             sample_count: samples.len(),
@@ -186,11 +217,28 @@ impl AtvvVoicePipeline {
         Ok(())
     }
 
+    /// 在同一次识别会话内换流（Chromecast 点按锁存：物理流 → 宿主持续流 → 第二次点按的物理流）。
+    ///
+    /// 保持 generation 与 Streaming 状态不变，只重置解码器与半帧缓存，使音频/快捷键会话连续。
+    pub fn switch_stream(&mut self, session_id: u8) -> Result<(), PipelineError> {
+        if self.session.state() != VoiceSessionState::Streaming {
+            return Err(PipelineError::StreamSwitchOutsideStream);
+        }
+        self.accumulator.reset();
+        self.pending_sync = None;
+        self.decoder.reset(0, 0);
+        self.a3_quiet_microphone = None;
+        self.session
+            .apply(VoiceSessionEvent::StreamSwitched { session_id })?;
+        Ok(())
+    }
+
     pub fn interrupt(&mut self) {
         let _ = self.session.apply(VoiceSessionEvent::Interrupted);
         self.accumulator.reset();
         self.pending_sync = None;
         self.decoder.reset(0, 0);
+        self.a3_quiet_microphone = None;
     }
 
     fn require_capabilities(&self) -> Result<&AtvvCapabilities, PipelineError> {
@@ -204,6 +252,24 @@ impl AtvvVoicePipeline {
             .as_mut()
             .ok_or(PipelineError::CapabilitiesNotConfirmed)
     }
+}
+
+/// 原始 A3 帧电平阈值：旧款热麦首帧 rms 约 4000–7700（33 Hz 嗡声底噪），
+/// FW 26.0 低灵敏度新批次首帧 rms 约 260（语音帧约 2800）。取中间值 1500。
+const A3_QUIET_MICROPHONE_RMS_THRESHOLD: f64 = 1500.0;
+
+fn a3_raw_frame_is_quiet(frame: &[i16]) -> bool {
+    if frame.is_empty() {
+        return false;
+    }
+    let energy: f64 = frame
+        .iter()
+        .map(|sample| {
+            let value = f64::from(*sample);
+            value * value
+        })
+        .sum();
+    (energy / frame.len() as f64).sqrt() < A3_QUIET_MICROPHONE_RMS_THRESHOLD
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -220,6 +286,8 @@ pub enum PipelineError {
     AudioOutsideStream,
     #[error("decoder synchronization arrived outside an active stream")]
     SyncOutsideStream,
+    #[error("ATVV stream switch arrived outside an active stream")]
+    StreamSwitchOutsideStream,
     #[error("ATVV stream stop arrived without a session")]
     MissingSession,
 }
@@ -240,6 +308,7 @@ mod tests {
         assert_eq!(
             pipeline.handle_control(&[0x04, 0x03, 0x02, 0x07]).unwrap(),
             PipelineOutput::StreamStarted {
+                interaction: Some(0x03),
                 session_id: 7,
                 generation: 1,
             }
@@ -262,6 +331,7 @@ mod tests {
         assert_eq!(
             pipeline.handle_control(&[0x00]).unwrap(),
             PipelineOutput::StreamStopped {
+                reason: 0,
                 session_id: 7,
                 generation: 1,
                 discarded_partial_bytes: 0,
@@ -309,6 +379,46 @@ mod tests {
         );
     }
 
+    /// A3 FW 26.0 低灵敏度新批次：首帧原始电平很低（rms 约 35）时补
+    /// +12 dB 并封顶 24 dB；旧款热麦帧保持原用户增益不变。
+    #[test]
+    fn a3_quiet_fw26_frames_boost_but_hot_microphone_keeps_user_gain() {
+        fn decode(frame_size: u16, gain_db: f32, frame: &[u8]) -> Vec<i16> {
+            let mut pipeline = AtvvVoicePipeline::default();
+            let high = (frame_size >> 8) as u8;
+            let low = frame_size as u8;
+            let caps = [0x0B, 0x01, 0x00, 0x02, 0x03, high, low];
+            pipeline.handle_control(&caps).unwrap();
+            pipeline.handle_control(&[0x04, 0x03, 0x02, 0x01]).unwrap();
+            pipeline.set_gain_db(gain_db);
+            let PipelineOutput::Samples { samples, .. } = pipeline.handle_audio(frame).unwrap()
+            else {
+                panic!("expected samples");
+            };
+            samples
+        }
+        let quiet = [0x10, 0x00].repeat(120);
+        let mut decoder = crate::ImaAdpcmDecoder::default();
+        let raw = decoder.decode(&quiet);
+        assert!(a3_raw_frame_is_quiet(&raw));
+        let expected_boosted = process_pcm(&raw, 24.0);
+        assert_ne!(expected_boosted, process_pcm(&raw, 12.0));
+        assert_eq!(
+            decode(240, 12.0, &quiet),
+            expected_boosted,
+            "FW 26.0 新批次 12 dB 用户增益应提升到 24 dB"
+        );
+        let hot = [0x11, 0x7F, 0x80, 0xFF].repeat(60);
+        let mut decoder = crate::ImaAdpcmDecoder::default();
+        let raw_hot = decoder.decode(&hot);
+        assert!(!a3_raw_frame_is_quiet(&raw_hot));
+        assert_eq!(
+            decode(240, 12.0, &hot),
+            process_pcm(&raw_hot, 12.0),
+            "旧款热麦保持用户增益不变"
+        );
+    }
+
     #[test]
     fn runs_rc001_short_voice_without_microphone_open() {
         let mut pipeline = AtvvVoicePipeline::default();
@@ -319,6 +429,7 @@ mod tests {
         assert!(matches!(
             pipeline.handle_control(&[0x04, 0x03, 0x02, 0x01]).unwrap(),
             PipelineOutput::StreamStarted {
+                interaction: Some(0x03),
                 session_id: 1,
                 generation: 1,
             }
@@ -330,6 +441,7 @@ mod tests {
         assert!(matches!(
             pipeline.handle_control(&[0x00]).unwrap(),
             PipelineOutput::StreamStopped {
+                reason: 0,
                 session_id: 1,
                 generation: 1,
                 ..
@@ -382,6 +494,39 @@ mod tests {
         assert_eq!(
             pipeline.handle_control(&[0x0B, 0x01, 0, 0x01, 0x03, 0, 120]),
             Err(PipelineError::UnsupportedSampleRate(8_000))
+        );
+    }
+
+    #[test]
+    fn switching_stream_keeps_generation_and_discards_partial_frame() {
+        let mut pipeline = AtvvVoicePipeline::default();
+        pipeline.handle_control(&CAPS).unwrap();
+        pipeline.handle_control(&[0x04, 0x03, 0x02, 0x07]).unwrap();
+        let _ = pipeline.handle_audio(&[0x00, 0x7F]).unwrap();
+        pipeline.switch_stream(0x08).unwrap();
+        assert_eq!(pipeline.state(), VoiceSessionState::Streaming);
+        assert_eq!(pipeline.generation(), 1);
+        assert_eq!(pipeline.session_id(), Some(0x08));
+        let decoded = pipeline.handle_audio(&[0x00, 0x7F, 0x80, 0xFF]).unwrap();
+        assert_eq!(
+            decoded,
+            PipelineOutput::Samples {
+                generation: 1,
+                samples: vec![0, 2, 0, -13, -22, -34, -87, -184],
+            }
+        );
+        assert_eq!(
+            pipeline.handle_control(&[0x0C, 0x0F, 0x80]).unwrap(),
+            PipelineOutput::MicrophoneOpenError { code: 0x0F80 }
+        );
+        assert_eq!(
+            pipeline.handle_control(&[0x00, 0x02]).unwrap(),
+            PipelineOutput::StreamStopped {
+                reason: 2,
+                session_id: 0x08,
+                generation: 1,
+                discarded_partial_bytes: 0,
+            }
         );
     }
 }

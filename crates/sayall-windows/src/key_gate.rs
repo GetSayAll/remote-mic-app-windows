@@ -321,6 +321,14 @@ mod windows_impl {
     static REMOTE_CONNECTED: AtomicBool = AtomicBool::new(false);
     static LISTENER_ACTIVE: AtomicBool = AtomicBool::new(false);
     static SWALLOWED_EDGES: AtomicU64 = AtomicU64::new(0);
+    static CHROMECAST_NATIVE_ARMED: [AtomicU64; 256] = {
+        #[allow(clippy::declare_interior_mutable_const)]
+        const ZERO: AtomicU64 = AtomicU64::new(0);
+        [ZERO; 256]
+    };
+    static CHROMECAST_CLOCK: OnceLock<std::time::Instant> = OnceLock::new();
+    const CHROMECAST_NATIVE_ARM_WINDOW_MS: u64 = 250;
+    const CHROMECAST_NATIVE_WAIT_MS: u64 = 30;
     /// 有界武装等待超时的泄漏计数（历史口径）。
     ///
     /// 2026-12-05 additive 变更移除了按下沿的武装等待，此计数恒为 0；
@@ -502,6 +510,7 @@ mod windows_impl {
         vk_code: u32,
         make_code: u16,
         flags_raw: u32,
+        extra_info: u64,
         is_key_down: bool,
     ) -> bool {
         HOOK_CALLS_TOTAL.fetch_add(1, Ordering::Relaxed);
@@ -521,7 +530,7 @@ mod windows_impl {
         if handle_shortcut_capture(vk_code, make_code, message, flags) {
             return true;
         }
-        if handle_keyboard(vk_code, make_code, message, flags) {
+        if handle_keyboard(vk_code, make_code, message, flags, extra_info) {
             return true;
         }
         false
@@ -655,15 +664,136 @@ mod windows_impl {
         }
     }
 
+    fn is_chromecast_native_vk(vk_code: u32) -> bool {
+        matches!(
+            vk_code,
+            0xAC | 0xA6 | 0x25 | 0x26 | 0x27 | 0x28 | 0xAD | 0xAE | 0xAF
+        )
+    }
+
+    fn chromecast_now_ms() -> u64 {
+        CHROMECAST_CLOCK
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_millis() as u64
+    }
+
+    /// Raw Input 收到 A3 的 HID 按键报告时武装对应原生 VK（短窗）。
+    pub(crate) fn arm_chromecast_native(vk_code: u32) {
+        if let Some(slot) = CHROMECAST_NATIVE_ARMED.get(vk_code as usize) {
+            let until = chromecast_now_ms()
+                .saturating_add(CHROMECAST_NATIVE_ARM_WINDOW_MS)
+                .max(1);
+            slot.store(until, Ordering::Relaxed);
+            crate::ble::gatt_note(format!("chromecast_native action=arm vk=0x{vk_code:02X}"));
+        }
+    }
+
+    fn chromecast_native_armed(vk_code: u32) -> bool {
+        CHROMECAST_NATIVE_ARMED
+            .get(vk_code as usize)
+            .is_some_and(|slot| {
+                let until = slot.load(Ordering::Relaxed);
+                until != 0 && chromecast_now_ms() <= until
+            })
+    }
+
+    fn disarm_chromecast_native(vk_code: u32) {
+        if let Some(slot) = CHROMECAST_NATIVE_ARMED.get(vk_code as usize) {
+            slot.store(0, Ordering::Relaxed);
+        }
+    }
+
+    /// 浏览器主页/返回专键在物理键盘上几乎不存在；Chromecast 激活时直接
+    /// 成对吞，不依赖 Raw Input/钩子的毫秒级竞争，保证主页不触发原生浏览器。
+    fn chromecast_always_swallow_vk(vk_code: u32) -> bool {
+        matches!(vk_code, 0xAC | 0xA6)
+    }
+
+    /// 是否进入 Chromecast 原生键抑制。只处理 Windows 从 A3 HID 消费键转出的
+    /// **注入**事件（`LLKHF_INJECTED`、非本应用 `dwExtraInfo`）：物理键盘事件
+    /// 永不进入抑制（保持零影响与零等待），本应用自己的映射注入照常放行。
+    pub(super) fn chromecast_native_suppression_applies(
+        injected: bool,
+        own_injected: bool,
+        vk_code: u32,
+        active_model: Option<crate::RemoteModel>,
+    ) -> bool {
+        injected
+            && !own_injected
+            && is_chromecast_native_vk(vk_code)
+            && active_model == Some(crate::RemoteModel::Chromecast)
+    }
+
+    fn handle_chromecast_native(vk_code: u32, make_code: u16, is_key_up: bool) -> bool {
+        let key_id = (vk_code as u16, make_code);
+        if is_key_up {
+            let swallow =
+                HOLD_PAIRING.with(|pairing| take_up_pairing(&mut pairing.borrow_mut(), key_id));
+            if swallow {
+                SWALLOWED_EDGES.fetch_add(1, Ordering::Relaxed);
+            }
+            return swallow;
+        }
+        let existing = HOLD_PAIRING.with(|pairing| pairing.borrow().get(&key_id).copied());
+        if existing == Some(true) {
+            return true;
+        }
+        let armed_at_entry = chromecast_native_armed(vk_code);
+        let always = chromecast_always_swallow_vk(vk_code);
+        let started = std::time::Instant::now();
+        let mut swallow = always || armed_at_entry;
+        if !swallow && existing != Some(false) {
+            let deadline = started + std::time::Duration::from_millis(CHROMECAST_NATIVE_WAIT_MS);
+            while std::time::Instant::now() < deadline {
+                if chromecast_native_armed(vk_code) {
+                    swallow = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        HOLD_PAIRING.with(|pairing| {
+            pairing.borrow_mut().insert(key_id, swallow);
+        });
+        if existing != Some(true) {
+            crate::ble::gatt_note(format!(
+                "chromecast_native action=decide vk=0x{vk_code:02X} swallow={} always={} armed_at_entry={} wait_ms={}",
+                swallow,
+                always,
+                armed_at_entry,
+                started.elapsed().as_millis()
+            ));
+        }
+        if swallow {
+            disarm_chromecast_native(vk_code);
+            SWALLOWED_EDGES.fetch_add(1, Ordering::Relaxed);
+        }
+        swallow
+    }
+
     /// 处理一条键盘事件；返回是否吞键。只在钩子线程执行。
     fn handle_keyboard(
         vk_code: u32,
         make_code: u16,
         message: u32,
         flags: windows::Win32::UI::WindowsAndMessaging::KBDLLHOOKSTRUCT_FLAGS,
+        extra_info: u64,
     ) -> bool {
         let is_key_up = matches!(message, 0x0101 | 0x0105);
         let injected = flags.contains(LLKHF_INJECTED);
+        let own_injected =
+            injected && extra_info == crate::send_input::SAYALL_INJECTED_EXTRA_INFO as u64;
+        // Windows 把 A3 HID 消费页转出的原生 VK 标成 INJECTED；不能用通用的
+        // "注入一律放行"把它放过去，否则主页原生 Browser Home 会与映射双发。
+        if chromecast_native_suppression_applies(
+            injected,
+            own_injected,
+            vk_code,
+            crate::ble::active_remote_model(),
+        ) {
+            return handle_chromecast_native(vk_code, make_code, is_key_up);
+        }
         if injected {
             return false;
         }
@@ -1092,15 +1222,19 @@ pub use windows_impl::{
 /// 宿主消息路径（key_host 读线程调用；仅 crate 内可见）。
 #[cfg(windows)]
 pub(crate) use windows_impl::{
-    handle_host_event, report_host_disconnected, report_host_hook_state,
+    arm_chromecast_native, handle_host_event, report_host_disconnected, report_host_hook_state,
 };
 
 #[cfg(not(windows))]
-pub(crate) use fallback::{handle_host_event, report_host_disconnected, report_host_hook_state};
+pub(crate) use fallback::{
+    arm_chromecast_native, handle_host_event, report_host_disconnected, report_host_hook_state,
+};
 
 #[cfg(not(windows))]
 mod fallback {
     use crate::raw_input::ButtonEdge;
+
+    pub(crate) fn arm_chromecast_native(_vk_code: u32) {}
 
     #[derive(Debug, Default)]
     pub struct KeyGate;
@@ -1137,6 +1271,7 @@ mod fallback {
         _vk_code: u32,
         _make_code: u16,
         _flags_raw: u32,
+        _extra_info: u64,
         _is_key_down: bool,
     ) -> bool {
         false
@@ -1306,6 +1441,61 @@ mod tests {
         assert!(pairing.is_empty(), "全吞条目同样在 UP 沿清除");
         // 配对未知（钩子中途启动）→ 放行。
         assert!(!windows_impl::take_up_pairing(&mut pairing, (0x5D, 0x5D)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn chromecast_native_suppression_only_targets_foreign_injected_remote_keys() {
+        use crate::RemoteModel;
+        // 物理键盘（非注入）即使 Chromecast 正在使用也绝不进入原生键抑制：
+        // 不吞键、不做 30ms 等待。
+        for vk in [0xAC, 0xA6, 0x25, 0x26, 0x27, 0x28, 0xAD, 0xAE, 0xAF] {
+            assert!(
+                !windows_impl::chromecast_native_suppression_applies(
+                    false,
+                    false,
+                    vk,
+                    Some(RemoteModel::Chromecast)
+                ),
+                "vk=0x{vk:02X}"
+            );
+        }
+        // Windows 从 A3 HID 消费键转出的原生 VK（INJECTED、无本应用 dwExtraInfo）：命中。
+        assert!(windows_impl::chromecast_native_suppression_applies(
+            true,
+            false,
+            0xAC,
+            Some(RemoteModel::Chromecast)
+        ));
+        assert!(windows_impl::chromecast_native_suppression_applies(
+            true,
+            false,
+            0xAE,
+            Some(RemoteModel::Chromecast)
+        ));
+        // 本应用自己的映射注入（带专属 dwExtraInfo）：放行。
+        assert!(!windows_impl::chromecast_native_suppression_applies(
+            true,
+            true,
+            0xAE,
+            Some(RemoteModel::Chromecast)
+        ));
+        // 非 Chromecast 型号、非原生键、未连接：不介入。
+        assert!(!windows_impl::chromecast_native_suppression_applies(
+            true,
+            false,
+            0xAC,
+            Some(RemoteModel::Rc003)
+        ));
+        assert!(!windows_impl::chromecast_native_suppression_applies(
+            true,
+            false,
+            0x41,
+            Some(RemoteModel::Chromecast)
+        ));
+        assert!(!windows_impl::chromecast_native_suppression_applies(
+            true, false, 0xAC, None
+        ));
     }
 
     #[cfg(windows)]

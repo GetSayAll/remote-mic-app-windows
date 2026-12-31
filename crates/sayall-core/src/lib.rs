@@ -29,8 +29,8 @@ pub use portable_macros::{
 };
 pub use script_auth::ScriptAuthorization;
 pub use settings::{
-    AllowedTranscriptApplication, AppIconIdentifier, AppLanguage, AppSettings, ThemePreference,
-    VoiceInputTool, VoiceTriggerMode,
+    AllowedTranscriptApplication, AppIconIdentifier, AppLanguage, AppSettings, ChromecastVoiceMode,
+    ThemePreference, VoiceInputTool, VoiceTriggerMode,
 };
 pub use statistics::{
     DailyUsage, UsageStatistics, VoiceSessionUsageRecord, MAX_APPLICATION_NAME_CHARS,

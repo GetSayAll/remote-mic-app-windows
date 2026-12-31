@@ -75,6 +75,8 @@ export default {
   "连接失败": "Connection failed",
   "小米蓝牙语音遥控器 2": "Xiaomi Bluetooth Voice Remote 2",
   "小米蓝牙语音遥控器 2 Pro": "Xiaomi Bluetooth Voice Remote 2 Pro",
+  "Chromecast 语音遥控器": "Chromecast Voice Remote",
+  "输入源": "Input",
   "连接后显示": "Shown after connecting",
   "尚未选择设备": "No device selected",
   "已就绪": "Ready",

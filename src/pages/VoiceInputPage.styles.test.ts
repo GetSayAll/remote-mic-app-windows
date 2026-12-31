@@ -65,4 +65,23 @@ describe("语音输入页样式的图标与文字对齐", () => {
     expect(stylesSource).not.toMatch(/\.hotkey-help-panel \{[^}]*position: absolute;/);
     expect(pageSource).not.toContain(":deep(.hotkey-help-panel)");
   });
+
+  it("Chromecast 语音键支持按一次说话与按住说话两种模式切换", () => {
+    const modeCardSource = readFileSync(
+      join(process.cwd(), "src/components/ChromecastVoiceModeCard.vue"),
+      "utf8",
+    );
+    expect(pageSource).toContain("<ChromecastVoiceModeCard");
+    expect(pageSource).toContain('@select="selectChromecastVoiceMode"');
+    expect(pageSource).toContain("isChromecastRemote");
+    expect(pageSource).not.toContain("chromecastVoiceModeDetail");
+    expect(pageSource).not.toContain("按一下开始收音，再按一下结束；适合豆包");
+    expect(modeCardSource).toContain('class="chromecast-voice-mode-card"');
+    expect(modeCardSource).toContain("emit('select', 'toggle')");
+    expect(modeCardSource).toContain("emit('select', 'hold')");
+    expect(modeCardSource).toContain('t("语音键模式")');
+    expect(modeCardSource).toContain('t("按一次说话")');
+    expect(modeCardSource).toContain('t("按住说话")');
+    expect(modeCardSource).not.toContain("按一下开始收音");
+  });
 });
