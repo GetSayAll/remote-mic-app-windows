@@ -1,9 +1,13 @@
-//! 语音输入后的剪贴板兜底（统一处理外部应用与无线麦测试框）。
+//! 语音输入后的剪贴板兜底（仅无线麦自身测试框）。
 //!
 //! 输入法「按住说话」在说完后停顿约半秒再松手时会提前收音，并把识别结果
 //! 写入剪贴板（「已复制」）而不向目标应用上屏。这里在语音会话开始前记住
 //! 剪贴板序列号、前台/焦点窗口；会话正常结束后若剪贴板被输入法更新且前台
-//! 焦点未变，就直接补发一次 Ctrl+V 把识别结果上屏（测试框不再等前端轮询）。
+//! 焦点未变：
+//! - 前台是无线麦自身（测试框）→ 补发一次 Ctrl+V 把识别结果贴上屏；
+//! - 前台是外部应用 → 不自动粘贴，只记一行 `outcome=skipped` 诊断。部分输入法
+//!   直接上屏的同时仍会更新剪贴板，外部应用再补一次 Ctrl+V 会把同一段文字
+//!   贴两遍（2026-12-31 现场，见 Bugs/2026-12-31-voice-clipboard-fallback-external-duplicate-paste.md）。
 
 #[cfg(windows)]
 mod windows_impl {
@@ -31,6 +35,31 @@ mod windows_impl {
         baseline_sequence: u32,
         foreground: isize,
         focus: isize,
+        /// 语音会话开始时前台窗口属于本进程（无线麦测试框）。
+        self_target: bool,
+    }
+
+    /// 会话结束后剪贴板出现 Unicode 文本时的动作（纯函数，单测覆盖）。
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum ClipboardChangeAction {
+        /// 无线麦自身测试框：补发 Ctrl+V。
+        PasteSelf,
+        /// 外部应用：不粘贴，只记诊断（直接上屏成功时不得重复粘贴）。
+        SkipExternal,
+    }
+
+    pub(super) fn clipboard_change_action(self_target: bool) -> ClipboardChangeAction {
+        if self_target {
+            ClipboardChangeAction::PasteSelf
+        } else {
+            ClipboardChangeAction::SkipExternal
+        }
+    }
+
+    fn foreground_belongs_to_us(foreground: HWND) -> bool {
+        let mut process_id = 0u32;
+        unsafe { GetWindowThreadProcessId(foreground, Some(&mut process_id)) };
+        crate::foreground::foreground_pid_is_ours(process_id, std::process::id())
     }
 
     static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -88,6 +117,7 @@ mod windows_impl {
             baseline_sequence: unsafe { GetClipboardSequenceNumber() },
             foreground: foreground.0 as isize,
             focus: focus.0 as isize,
+            self_target: foreground_belongs_to_us(foreground),
         });
     }
 
@@ -128,10 +158,20 @@ mod windows_impl {
                     std::thread::sleep(POLL_INTERVAL);
                     continue;
                 }
-                let delivery = paste_foreground();
-                crate::ble::gatt_note(format!(
-                    "voice_clipboard_fallback outcome=pasted target=external delivery={delivery}"
-                ));
+                match clipboard_change_action(state.self_target) {
+                    ClipboardChangeAction::PasteSelf => {
+                        let delivery = paste_foreground();
+                        crate::ble::gatt_note(format!(
+                            "voice_clipboard_fallback outcome=pasted target=test_box delivery={delivery}"
+                        ));
+                    }
+                    ClipboardChangeAction::SkipExternal => {
+                        crate::ble::gatt_note(
+                            "voice_clipboard_fallback outcome=skipped target=external reason=auto_paste_disabled"
+                                .to_owned(),
+                        );
+                    }
+                }
                 return;
             }
             std::thread::sleep(POLL_INTERVAL);
@@ -166,7 +206,8 @@ mod windows_impl {
     pub(super) fn cancel() {}
 }
 
-/// 在语音会话开始、快捷键按下后调用；仅在外部应用前台时武装兜底。
+/// 在语音会话开始、快捷键按下后调用：记录基线；结束时按前台是否无线麦测试框
+/// 决定补发粘贴还是只记诊断。
 pub fn begin(enabled: bool) {
     windows_impl::begin(enabled);
 }
@@ -200,5 +241,18 @@ mod tests {
             std::process::id(),
             std::process::id()
         ));
+    }
+
+    /// 只有无线麦自身测试框才补发 Ctrl+V；外部应用只记 skipped 诊断，不再自动粘贴。
+    #[test]
+    fn external_target_never_auto_pastes() {
+        assert_eq!(
+            windows_impl::clipboard_change_action(false),
+            windows_impl::ClipboardChangeAction::SkipExternal
+        );
+        assert_eq!(
+            windows_impl::clipboard_change_action(true),
+            windows_impl::ClipboardChangeAction::PasteSelf
+        );
     }
 }

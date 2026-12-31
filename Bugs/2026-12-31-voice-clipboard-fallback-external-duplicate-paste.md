@@ -1,0 +1,30 @@
+# 外部应用语音输入后剪贴板兜底误触发导致文字重复上屏
+
+- 发现日期：2026-12-31
+- 状态：已修复（自动化 passed；新安装包真机复验 deferred）
+- 影响范围：2.0.0–2.0.7 各版本（含 2.0.7 正式版，本例 `3139f990d795`；1.9.95 无该模块）；Windows 11 26300；语音输入工具「其他」+ 单键按住说话快捷键（本例右 Alt）；输入法在语音收尾时直接上屏的同时也会更新剪贴板（具体输入法未采集）
+- 功能点：语音会话结束后的剪贴板兜底（`voice_clipboard_paste`）
+- 现象：语音说完文字正常上屏，约 1 秒后又出现同一段文字（重复上屏）。
+- 复现条件：
+  1. 应用为 2.0.0–2.0.7（本例从 1.9.95 升级到 2.0.7 后首次出现）；
+  2. 语音输入工具 = 其他、按住说话 = 右 Alt（`shortcut_settings feature=voice_hold ... key_count=1`）；
+  3. 外部应用前台（非无线麦自身窗口），按住语音键说话后松开；输入法在收尾时直接上屏并更新剪贴板。
+- 正常预期：输入法直接上屏成功时不得再补粘贴（`Testing/WindowsVoiceInputSettings.md` 第 8 条原话）。
+- 证据：
+  - 用户诊断包（12-31 02:00:40Z 导出，应用 2.0.7）：`service.log` 在升级前 0 次 `inject=ok`；01:34Z 触发 2.0.7 更新安装（`updater.install.start version=2.0.7`）、01:35Z 服务重建；之后 3 个 app 进程（pid 13064 / 17292 / 13500）共 10 次语音按住（`right_alt=down submitted` / `right_alt=up submitted`），紧随 8 次 `inject=ok mods=0x01 count=1 hold_ms=40`（服务虚拟键盘点按一次 Ctrl+V，40ms 为 `DEFAULT_HOLD_MS`）。
+  - 用户补发的 2.0.7 `.rmlog`（受控解密）pid 13064 会话：session 19 `voice_attempt ... tool=other path=broker_alt fg_self=false`，`chord_release ... stream_stopped` 于 01:49:48.479Z → 01:49:49.915Z `voice_clipboard_fallback outcome=pasted target=external delivery=service`；session 20 松键 01:49:57.451Z → 01:49:58.594Z 同款 `outcome=pasted`。两轮与 `service.log` 该进程的 2 次 `inject=ok` 1:1 对应；期间无其他按键注入（仅启动后 2 次 Back 映射）。
+  - 1.9.95 源码没有 `voice_clipboard_paste` 模块（2.0.0 引入）；同一用户 1.9.95 日志里同样语音流程无任何服务注入。
+  - 同次排查发现：2.0.x 私有注入构建本地诊断日志写加密 `.rmlog`（`sayall-windows-app-…rmlog` / `sayall-windows-helper-…rmlog`），而「导出诊断包」只收明文 `sayall-diagnostic*.log`，该诊断包里没有任何 2.0.7 应用日志（只有 1.9.95 旧日志），本次只能靠用户另发 `.rmlog` 才拿到直接证据。
+- 根因：`voice_clipboard_paste` 的判据只有「会话结束后剪贴板序列号变化 + 含 Unicode 文本 + 前台焦点未变」→ 补发 Ctrl+V，**没有判断输入法是否已自己上屏**。用户的输入法在语音收尾既直接上屏又更新剪贴板，兜底在松键 1.1–1.4 秒后再贴一遍 → 同一段文字上屏两次。2026-12-21 引入兜底时的三个「已复制」诱因（自动切换输入法恢复过早、自定义组合键走服务虚拟键盘、测试框长尾音 + 误补点左 Alt）此前均已各自根因修复；外部应用这条兜底从未真机验证（文档一直 deferred），本次是它第一次现场证据且是误伤。
+- 修复：
+  - `crates/sayall-windows/src/voice_clipboard_paste.rs`：外部应用不再自动粘贴。`begin` 记录语音会话开始时前台窗口是否属于本进程；`watch` 在剪贴板出现 Unicode 文本时按纯函数 `clipboard_change_action(self_target)` 分流——无线麦自身测试框照旧补发 Ctrl+V（日志 `voice_clipboard_fallback outcome=pasted target=test_box delivery=service|send_input|failed`）；外部应用不注入任何键，只记一行 `voice_clipboard_fallback outcome=skipped target=external reason=auto_paste_disabled`（供后续判断是否仍有人遇到「已复制」）。
+  - `crates/sayall-windows/src/diagnostic_bundle.rs`：新增 `is_app_log_name`——原有明文规则（`sayall-diagnostic`/`login-diagnostic` 前缀 + `.log`）之外，收集私有注入构建的 `sayall-windows-` 前缀 `.rmlog`（仍按 mtime 取最近 3 份、平铺入包）。
+  - `Testing/WindowsVoiceInputSettings.md` 第 8、9 条同步新预期与日志字样。
+- 验证：
+  - `cargo fmt --all -- --check` passed。
+  - `cargo test -p sayall-windows --lib voice_clipboard` 3 passed（新增 `external_target_never_auto_pastes`：外部目标只记 skipped、测试框才补发）。
+  - `cargo test -p sayall-windows --lib diagnostic_bundle` 7 passed（扫描用例覆盖 `.rmlog` 收集与非法名称拒绝；端到端 zip 用例覆盖加密日志入包）。
+  - `cargo test --workspace --no-fail-fast`：19 个测试目标 1297 passed / 28 ignored；唯一失败 `updater::tests::generated_manifest_preserves_rollout_for_tauri` 是本机未安装 PowerShell 7（`pwsh` program not found）的环境限制，与本次改动无关（CI 的 windows runner 自带 pwsh）。
+  - `cargo check --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation` passed。
+  - `deferred`：新版本安装包真机复验（同款输入法外部应用语音只上屏一次；测试框长尾音「已复制」仍自动粘贴并记 `target=test_box`；外部应用出现 `outcome=skipped target=external` 诊断行）。
+- 隐私检查：只含时间戳、会话号、布尔与计数、通用事件名；不含用户文字、输入法名、窗口身份、个人路径或设备身份。
