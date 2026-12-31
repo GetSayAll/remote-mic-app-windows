@@ -45,6 +45,12 @@ pub fn is_atvv_control_payload(payload: &[u8]) -> bool {
         || (matches!(payload.len(), 7 | 9 | 10) && payload.first() == Some(&0x0B))
 }
 
+/// `[0x08]` 既是 ATVV CONTROL 的 MicrophoneOpenRequested，也是新版 A3
+/// （FW 26.0，1 字节 HOGP 短报告）的静音键按下：仅凭负载无法区分。
+pub fn is_ambiguous_atvv_key_payload(payload: &[u8]) -> bool {
+    matches!(payload, [0x08])
+}
+
 /// Raw Input 里 A3 的 3 字节 HID 报告（含 Report ID）→ Windows 会给同一
 /// 按键生成的原生虚拟键码。用于在映射动作之外压掉系统原生副作用
 /// （如 Home 的 `VK_BROWSER_HOME` 打开浏览器）。
@@ -124,6 +130,8 @@ fn code_notification(code: u8) -> CastKeyNotification {
 pub fn decode_cast_key_payload(payload: &[u8]) -> CastKeyNotification {
     match payload {
         [] => CastKeyNotification::UnsupportedLayout { len: 0 },
+        // 新版 A3 / FW 26.0（G9N9N V4a HOGP 短报告）：1 字节 `[code]`，`00` = 松开。
+        [code] => code_notification(*code),
         // Windows ETW 实测（2026-12-24）：8 字节 `[code, 0..]`。
         [code, rest @ ..] if rest.len() == 7 && rest.iter().all(|byte| *byte == 0) => {
             code_notification(*code)
@@ -295,6 +303,11 @@ mod tests {
         assert!(is_atvv_control_payload(&[
             0x0B, 0x01, 0x00, 0x02, 0x03, 0x00, 0xF0, 0x01, 0x00, 0x1A
         ]));
+        // [0x08] 在 ATVV 控制与 A3 1 字节静音键之间有歧义，需要按属性句柄区分。
+        assert!(is_ambiguous_atvv_key_payload(&[0x08]));
+        assert!(!is_ambiguous_atvv_key_payload(&[0x08, 0x00]));
+        assert!(!is_ambiguous_atvv_key_payload(&[0x04, 0x03, 0x02, 0x06]));
+        assert!(!is_ambiguous_atvv_key_payload(&[0x00]));
     }
 
     #[test]
@@ -378,6 +391,65 @@ mod tests {
             decode_cast_key_payload(&[0, 0]),
             CastKeyNotification::Release
         );
+    }
+
+    #[test]
+    fn decodes_single_byte_a3_fw26_short_reports() {
+        // 2026-12-31 真机 ETW：A3 / FW 26.0（V4a）HOGP 报告为 1 字节短包。
+        let expected = [
+            (0x01, RemoteButton::Power),
+            (0x03, RemoteButton::Up),
+            (0x04, RemoteButton::Down),
+            (0x05, RemoteButton::Left),
+            (0x06, RemoteButton::Right),
+            (0x07, RemoteButton::Ok),
+            (0x08, RemoteButton::VolumeMute),
+            (0x0A, RemoteButton::Home),
+            (0x0B, RemoteButton::Back),
+            (0x0C, RemoteButton::VolumeUp),
+            (0x0D, RemoteButton::VolumeDown),
+            (0x0E, RemoteButton::Youtube),
+            (0x0F, RemoteButton::Netflix),
+            (0x11, RemoteButton::Input),
+        ];
+        for (code, button) in expected {
+            assert_eq!(
+                decode_cast_key_payload(&[code]),
+                CastKeyNotification::Press(button),
+                "code=0x{code:02X}"
+            );
+        }
+        assert_eq!(
+            decode_cast_key_payload(&[0x00]),
+            CastKeyNotification::Release
+        );
+        assert_eq!(
+            decode_cast_key_payload(&[0x55]),
+            CastKeyNotification::UnknownCode(0x55)
+        );
+    }
+
+    #[test]
+    fn tracker_handles_single_byte_press_release_pairs() {
+        let mut tracker = CastKeyTracker::default();
+        let (notification, edges) = tracker.edges_for(&[0x0A]);
+        assert_eq!(notification, CastKeyNotification::Press(RemoteButton::Home));
+        assert_eq!(
+            edges,
+            vec![ButtonEdge {
+                button: RemoteButton::Home,
+                is_pressed: true
+            }]
+        );
+        let (_, edges) = tracker.edges_for(&[0x00]);
+        assert_eq!(
+            edges,
+            vec![ButtonEdge {
+                button: RemoteButton::Home,
+                is_pressed: false
+            }]
+        );
+        assert!(tracker.release_all().is_empty());
     }
 
     #[test]

@@ -186,6 +186,43 @@ fn send_cast_edges(edges: &[ButtonEdge], engine: &mpsc::Sender<EngineMessage>) {
     }
 }
 
+/// 单条 Chromecast 小尺寸通知的句柄归属判定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CastNotificationClass {
+    /// 已确认的 ATVV CONTROL 句柄：跳过。
+    SkipAtvvControl,
+    /// 未知句柄上的 `[0x08]`：既可能是 ATVV 的 MicrophoneOpenRequested，
+    /// 也可能是 A3 FW 26.0 的 1 字节静音键。不凭负载猜测，丢弃且不标角色。
+    SkipAmbiguous,
+    /// 确认是 ATVV CONTROL 句柄：调用方记录句柄并跳过。
+    AtvvControl,
+    /// 按按键报告继续解码。
+    KeyReport,
+}
+
+fn classify_cast_notification(
+    truncated: bool,
+    atvv_control: Option<(u16, u16)>,
+    key_report_handle: Option<(u16, u16)>,
+    connection: u16,
+    attribute: u16,
+    payload: &[u8],
+) -> CastNotificationClass {
+    if atvv_control == Some((connection, attribute)) {
+        return CastNotificationClass::SkipAtvvControl;
+    }
+    if key_report_handle == Some((connection, attribute)) || truncated {
+        return CastNotificationClass::KeyReport;
+    }
+    if crate::chromecast::is_atvv_control_payload(payload) {
+        if crate::chromecast::is_ambiguous_atvv_key_payload(payload) {
+            return CastNotificationClass::SkipAmbiguous;
+        }
+        return CastNotificationClass::AtvvControl;
+    }
+    CastNotificationClass::KeyReport
+}
+
 /// 释放 Chromecast 按键来源：先补抬起边沿，再让引擎清掉 Etw 来源桶。
 fn release_cast_source(
     tracker: &mut CastKeyTracker,
@@ -611,6 +648,9 @@ fn run_pipeline(
     let mut cast_unknown_logged: u64 = 0;
     let mut cast_truncated_logged = false;
     let mut cast_atvv_control: Option<(u16, u16)> = None;
+    /// 已确认承载普通键报告的属性句柄（FW 26.0 的 1 字节短报告与 ATVV `[0x08]`
+    /// 同形，按句柄角色区分：确认后该句柄上的 `[0x08]` 才按静音键处理）。
+    let mut cast_key_report_handle: Option<(u16, u16)> = None;
 
     loop {
         let cast_active_now = cast_model_active();
@@ -761,12 +801,22 @@ fn run_pipeline(
                     'cast: {
                         // ATVV CONTROL 与按键通知共享小尺寸通道：识别出 AUDIO_START
                         // 的属性句柄后，该句柄上的通知全部跳过（语音链路本身走 WinRT）。
-                        if cast_atvv_control == Some((connection, attribute)) {
-                            break 'cast;
-                        }
-                        if !truncated && crate::chromecast::is_atvv_control_payload(&payload) {
-                            cast_atvv_control = Some((connection, attribute));
-                            break 'cast;
+                        // FW 26.0 的 1 字节 `[0x08]` 与 ATVV 控制同形，未知名句柄时丢弃不猜。
+                        match classify_cast_notification(
+                            truncated,
+                            cast_atvv_control,
+                            cast_key_report_handle,
+                            connection,
+                            attribute,
+                            &payload,
+                        ) {
+                            CastNotificationClass::SkipAtvvControl
+                            | CastNotificationClass::SkipAmbiguous => break 'cast,
+                            CastNotificationClass::AtvvControl => {
+                                cast_atvv_control = Some((connection, attribute));
+                                break 'cast;
+                            }
+                            CastNotificationClass::KeyReport => {}
                         }
                         if cast_bound.is_none() {
                             // 发现帧可能早于中继附着丢失；首个通知仍按当前型号兜底绑定。
@@ -798,6 +848,18 @@ fn run_pipeline(
                             }
                         }
                         let (notification, edges) = cast_tracker.edges_for(&payload);
+                        // `[0x00, 0x00]` 同时是旧款 2 字节松开与 ATVV 关闭确认，不凭它标按键句柄；
+                        // 其它可解码的按下/松开（含 FW 26.0 的 1 字节短包）确认该句柄为按键通道。
+                        let marks_key_handle = matches!(
+                            notification,
+                            CastKeyNotification::Press(_) | CastKeyNotification::Release
+                        ) && !matches!(payload.as_slice(), [0x00, 0x00]);
+                        if marks_key_handle && cast_key_report_handle.is_none() {
+                            cast_key_report_handle = Some((connection, attribute));
+                            crate::ble::gatt_note(format!(
+                                "cast_keys action=key_handle conn={connection} attr=0x{attribute:04X}"
+                            ));
+                        }
                         match notification {
                             CastKeyNotification::UnsupportedLayout { len } => {
                                 cast_unsupported_logged = cast_unsupported_logged.saturating_add(1);
@@ -860,6 +922,9 @@ fn run_pipeline(
                 cast_discoveries.remove(&connection);
                 if cast_atvv_control.is_some_and(|(conn, _)| conn == connection) {
                     cast_atvv_control = None;
+                }
+                if cast_key_report_handle.is_some_and(|(conn, _)| conn == connection) {
+                    cast_key_report_handle = None;
                 }
                 if cast_bound == Some(connection) {
                     release_cast_source(
@@ -944,6 +1009,7 @@ fn run_pipeline(
                 cast_bound = None;
                 cast_discoveries.clear();
                 cast_atvv_control = None;
+                cast_key_report_handle = None;
                 crate::ble::gatt_note("cast_keys action=activate model=chromecast".to_owned());
             } else {
                 release_cast_source(
@@ -1215,6 +1281,75 @@ fn apply_transition(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cast_notification_classification_handles_short_reports_and_atvv_ambiguity() {
+        use CastNotificationClass as Class;
+        // FW 26.0 未知名句柄上的 1 字节短报告：按键报告。
+        assert_eq!(
+            classify_cast_notification(false, None, None, 0x0046, 0x0046, &[0x0A]),
+            Class::KeyReport
+        );
+        // 未知名句柄上的 [0x08] 同时可能是 ATVV 控制：丢弃且不标角色。
+        assert_eq!(
+            classify_cast_notification(false, None, None, 0x0046, 0x0046, &[0x08]),
+            Class::SkipAmbiguous
+        );
+        // 已确认的按键句柄上 [0x08] 就是静音键。
+        assert_eq!(
+            classify_cast_notification(
+                false,
+                None,
+                Some((0x0046, 0x0046)),
+                0x0046,
+                0x0046,
+                &[0x08]
+            ),
+            Class::KeyReport
+        );
+        // 已确认的 ATVV 控制句柄上所有通知都跳过。
+        assert_eq!(
+            classify_cast_notification(
+                false,
+                Some((0x0046, 0x002F)),
+                Some((0x0046, 0x0046)),
+                0x0046,
+                0x002F,
+                &[0x04, 0x03, 0x02, 0x06]
+            ),
+            Class::SkipAtvvControl
+        );
+        // 未知名句柄上的多字节 ATVV 控制形态：标记控制句柄。
+        assert_eq!(
+            classify_cast_notification(
+                false,
+                None,
+                None,
+                0x0046,
+                0x002F,
+                &[0x04, 0x03, 0x02, 0x06]
+            ),
+            Class::AtvvControl
+        );
+        assert_eq!(
+            classify_cast_notification(false, None, None, 0x0046, 0x002F, &[0x00, 0x02]),
+            Class::AtvvControl
+        );
+        // 旧固件 2 字节按键不受 [0x08] 歧义影响。
+        assert_eq!(
+            classify_cast_notification(false, None, None, 0x0046, 0x003A, &[0x0D, 0x00]),
+            Class::KeyReport
+        );
+        assert_eq!(
+            classify_cast_notification(false, None, None, 0x0046, 0x003A, &[0x08, 0x00]),
+            Class::KeyReport
+        );
+        // 截断通知不凭空负载判 ATVV，交后续截断日志路径。
+        assert_eq!(
+            classify_cast_notification(true, None, None, 0x0046, 0x0046, &[]),
+            Class::KeyReport
+        );
+    }
 
     #[test]
     fn owner_election_follows_intent_and_readiness() {
