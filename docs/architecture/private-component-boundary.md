@@ -85,12 +85,13 @@
 | --- | --- |
 | `src/private/feature-pages.ts` | **注入点**。公开版本导出空数组；私有构建用同名文件替换其内容 |
 | `src/private/onboarding-extension.ts` | **注入点**。公开版本空实现（无额外向导来源）；私有构建用同名文件替换，提供额外控制来源、连接步骤、门禁/侧栏/文案覆盖与语音验证适配 |
-| `src/private/supplemental-pages.ts` | **注入点**。公开版本空壳：`pageBadges()` 恒 `{}`、`syncSupplementalHostState()` 空操作、`generalSettingsRows()` 恒 `[]`；私有构建用同名文件替换为推荐红点状态、侧栏红点、推荐更新红点开关行与共享匿名使用数据开关行 |
+| `src/private/supplemental-pages.ts` | **注入点**。公开版本空壳：`pageBadges()` 恒 `{}`、`syncSupplementalHostState()` 空操作、`generalSettingsRows()` 与 `feedbackSettingsRows()` 恒 `[]`；私有构建用同名文件替换为推荐红点状态、侧栏红点、推荐更新红点开关行（通用）与共享匿名使用数据开关行（诊断支持区，对齐 Mac `feedbackSettingsRows`） |
 | `src/private/build-flavor.ts` | **注入点**。公开版本 `anonymousUsageUploadEnabled=false`；注入匿名用量上传的私有构建用同名文件覆盖为 `true`，个人中心据此隐藏「数据仅存本机」 |
 | `src/navigation.ts` | `mergeNavigationItems()` 把私有页面追加到公开页面之后 |
 | `src/App.vue` | 把私有页面组件并入 `activePage` 的组件表；把 `pageBadges()` 与应用更新未读红点（`settings` 键）合并为侧栏通用红点传入，并在活动页/语言变化时调用 `syncSupplementalHostState()` |
 | `src/components/Sidebar.vue` | 通用 `pageBadges` 属性：`pageId → 无障碍说明`，在对应导航行尾显示 6px 系统红点 |
 | `src/pages/SettingsPage.vue` | 在「通用」卡片末尾挂载 `generalSettingsRows()` 返回的私有设置行 |
+| `src/pages/settings/DiagnosticsSection.vue` | 在「诊断与日志」卡内「问题反馈」行之前挂载 `feedbackSettingsRows()` 返回的私有支持设置行（对齐 Mac `settingsSupportSection`） |
 
 约束：
 
@@ -100,7 +101,7 @@
   `src/navigation-seam.test.ts` 钉住这条。
 - 私有页面自己负责 IPC、文案、加载态与失败态；公开代码不感知其存在。
 - `supplemental-pages.ts` 的公开空壳必须保持无红点、无网络、无设置行；私有实现通过公开
-  `Sidebar`/`SettingsPage`/`App.vue` 的通用能力联动，不得要求公开仓新增私有依赖。
+  `Sidebar`/`SettingsPage`/`DiagnosticsSection`/`App.vue` 的通用能力联动，不得要求公开仓新增私有依赖。
 - `build-flavor.ts` 必须反映实际上传能力：注入 `windows-membership` 匿名上传器时覆盖为
   `true`，不能只在私有页面存在时才覆盖，也不能让公开构建默认值变成 `true`。
 - 文案仍需遵守 [docs/product-copy.md](../product-copy.md)。

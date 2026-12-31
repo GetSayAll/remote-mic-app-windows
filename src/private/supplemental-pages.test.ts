@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   SUPPLEMENTAL_PAGES_MARKER,
+  feedbackSettingsRows,
   generalSettingsRows,
   pageBadges,
   syncSupplementalHostState,
@@ -13,6 +14,7 @@ describe("私有扩展页面公开空壳", () => {
     if (marker !== "supplemental-pages/stub") return;
     expect(pageBadges()).toEqual({});
     expect(generalSettingsRows()).toEqual([]);
+    expect(feedbackSettingsRows()).toEqual([]);
     expect(() =>
       syncSupplementalHostState({ activePage: "recommendations", language: "zh-Hans" }),
     ).not.toThrow();

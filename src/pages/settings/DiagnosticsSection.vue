@@ -13,16 +13,22 @@ import {
   type DiagnosticUploadState,
 } from "../../lib/bridge";
 import { t } from "../../lib/i18n";
+import { feedbackSettingsRows } from "../../private/supplemental-pages";
 
 /**
  * 诊断与日志（2026-10-31 从侧栏「权限」页并入设置页；2026-12-01 对齐 Mac
  * `inlineDiagnosticsSection` 的样式：分组说明 + 卡内「应用日志 / 问题反馈」两行，
  * 右侧操作纵向排列）。
  *
+ * 对齐 Mac `settingsSupportSection`：私有支持设置行（如共享匿名使用数据）挂载在
+ * 「问题反馈」行之前；公开构建返回空数组。
+ *
  * 摘要只在用户点击时生成并复制，不在页面里展开；日志仍只留在本机，用户主动
  * 发送时才把已规范化的诊断事件交给私有传输层（公开构建没有该入口）。
  */
 type LocalizedMessage = { key: string; params?: Record<string, string> };
+
+const injectedFeedbackSettingsRows = feedbackSettingsRows();
 
 const uploadState = ref<DiagnosticUploadState>({
   available: false,
@@ -255,6 +261,11 @@ async function onOpenGitHubRepository(): Promise<void> {
           </button>
         </div>
       </div>
+      <component
+        :is="row"
+        v-for="(row, index) in injectedFeedbackSettingsRows"
+        :key="`private-feedback-row-${index}`"
+      />
       <div class="diagnostics-row feedback-card">
         <span class="settings-row-icon" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none">
