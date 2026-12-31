@@ -20,10 +20,10 @@
 
 | 位置 | 作用 |
 | --- | --- |
-| `src-tauri/src/membership/runtime.rs` | `MembershipRuntime` 接口、`MembershipSnapshot`、`EmailCodeDelivery`、`MembershipCatalog`、`MembershipPurchase`、`MembershipError`、`SupplementalUpdateBadge`（推荐页红点：仅版本与 force 越过边界）与公开空实现 `UnavailableMembershipRuntime` |
+| `src-tauri/src/membership/runtime.rs` | `MembershipRuntime` 接口、`MembershipSnapshot`、`EmailCodeDelivery`、`MembershipCatalog`、`MembershipPurchase`、`MembershipError`、`SupplementalUpdateBadge`（推荐页红点：仅版本与 force 越过边界）、`UsageTelemetryState`（共享匿名使用数据开关：仅可用性与开关状态越过边界）与公开空实现 `UnavailableMembershipRuntime` |
 | `src-tauri/src/membership/hook.rs` | **注入点**。公开版本返回 `None`；私有构建用同名文件替换其内容 |
 | `src-tauri/src/membership/mod.rs` | `install(usage_statistics_path, app_version)`：拿到 `hook` 的运行时，拿不到就用空实现；路径是公开宿主的 `usage-statistics.json`，仅供私有上传器读取；`app_version` 来自运行期 `package_info()`（`tauri.conf.json` 的唯一版本源），不得改用编译期 `CARGO_PKG_VERSION` |
-| `src-tauri/src/lib.rs` | 把运行时放进 `AppState`；生命周期接线：`get_membership_snapshot`、`refresh_membership`（用户手动刷新，允许私有实现触发强制对账）、`refresh_membership_passive`（自动读取：进入会员页与支付成功后的跟进，实时读取且沿用服务端缓存）、`refresh_membership_if_due`（进入会员页自动读取的兼容命令，等同被动刷新）、`fetch_supplemental_update_badge`（推荐页红点更新源；公开构建恒为不可用，网络与回退在私有实现）、登录/目录/购买/微信与支付宝支付入口命令（完整清单见 `generate_handler!`）、`RunEvent::ExitRequested`（窗口获得焦点只恢复内存目标，不触发会员刷新） |
+| `src-tauri/src/lib.rs` | 把运行时放进 `AppState`；生命周期接线：`get_membership_snapshot`、`refresh_membership`（用户手动刷新，允许私有实现触发强制对账）、`refresh_membership_passive`（自动读取：进入会员页与支付成功后的跟进，实时读取且沿用服务端缓存）、`refresh_membership_if_due`（进入会员页自动读取的兼容命令，等同被动刷新）、`fetch_supplemental_update_badge`（推荐页红点更新源；公开构建恒为不可用，网络与回退在私有实现）、`get_usage_telemetry_state` / `set_usage_telemetry_enabled`（共享匿名使用数据开关；公开构建恒为不可用，持久化与上传控制在私有实现）、登录/目录/购买/微信与支付宝支付入口命令（完整清单见 `generate_handler!`）、`RunEvent::ExitRequested`（窗口获得焦点只恢复内存目标，不触发会员刷新） |
 | `src-tauri/src/remote/runtime.rs` | `PhoneRemoteRuntime` 接口、`PhoneRemoteSnapshot` 与公开空实现 `UnavailablePhoneRemoteRuntime`；只暴露派生展示值，不暴露邀请/小程序 token |
 | `src-tauri/src/remote/hook.rs` | **注入点**。公开版本返回 `None`；私有构建用同名文件替换其内容 |
 | `src-tauri/src/remote/mod.rs` | `install()`：拿到 `hook` 的运行时，拿不到就用空实现；快照随 `get_runtime_snapshot` 每秒返回，公开构建 `availability=unavailable` |
@@ -72,8 +72,8 @@
 2. 把私有 Rust 代码与依赖以私有构建自己的方式装配（例如在私有构建脚本里补依赖条目），
    不修改公开清单；
 3. 私有实现自行负责：网络、凭据加密存储（DPAPI）、权益验签、刷新串行化与代次丢弃。
-4. 匿名用量上传也只存在于私有 `hook.rs`：公开宿主只传本地统计文件路径，不新增
-   上传接口、域名、协议或权限。
+4. 匿名用量上传也只存在于私有 `hook.rs`：公开宿主只传本地统计文件路径并转发开关的
+   读取/保存（`UsageTelemetryState`），不新增上传接口、域名、协议或权限。
 5. 诊断上传同样只替换 `diagnostic_upload/hook.rs`：公开宿主负责事件收集与最终过滤，
    私有实现只负责 Sentry 客户端、DSN 与网络提交；公开清单不新增依赖。
 6. 加密日志替换 `crates/sayall-windows/src/diagnostic_log.rs` 并给该 crate 追加私有
@@ -85,7 +85,7 @@
 | --- | --- |
 | `src/private/feature-pages.ts` | **注入点**。公开版本导出空数组；私有构建用同名文件替换其内容 |
 | `src/private/onboarding-extension.ts` | **注入点**。公开版本空实现（无额外向导来源）；私有构建用同名文件替换，提供额外控制来源、连接步骤、门禁/侧栏/文案覆盖与语音验证适配 |
-| `src/private/supplemental-pages.ts` | **注入点**。公开版本空壳：`pageBadges()` 恒 `{}`、`syncSupplementalHostState()` 空操作、`generalSettingsRows()` 恒 `[]`；私有构建用同名文件替换为推荐红点状态、侧栏红点与设置页开关行 |
+| `src/private/supplemental-pages.ts` | **注入点**。公开版本空壳：`pageBadges()` 恒 `{}`、`syncSupplementalHostState()` 空操作、`generalSettingsRows()` 恒 `[]`；私有构建用同名文件替换为推荐红点状态、侧栏红点、推荐更新红点开关行与共享匿名使用数据开关行 |
 | `src/private/build-flavor.ts` | **注入点**。公开版本 `anonymousUsageUploadEnabled=false`；注入匿名用量上传的私有构建用同名文件覆盖为 `true`，个人中心据此隐藏「数据仅存本机」 |
 | `src/navigation.ts` | `mergeNavigationItems()` 把私有页面追加到公开页面之后 |
 | `src/App.vue` | 把私有页面组件并入 `activePage` 的组件表；把 `pageBadges()` 与应用更新未读红点（`settings` 键）合并为侧栏通用红点传入，并在活动页/语言变化时调用 `syncSupplementalHostState()` |

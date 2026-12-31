@@ -31,6 +31,10 @@ export default {
   "只在有新的精选推荐时提醒": "Only for new Picks updates",
   "已关闭，推荐页仍可正常打开": "Off; the Picks page still opens normally",
   "有新的精选推荐": "New Picks available",
+  // 私有「共享匿名使用数据」设置行（设置行由私有构建注入；文案对齐 Mac）。
+  "共享匿名使用数据": "Share anonymous usage data",
+  "帮助我们改进 SayAll。上传匿名使用统计，不含语音、文字或账号信息。":
+    "Help improve SayAll. Share anonymous usage statistics. No speech, text, or account information.",
   "个性化配置": "Personal Configuration",
   "导入或导出个性化配置。导入会替换当前设置并立即生效。":
     "Import or export a personal configuration file. Importing replaces the current settings and applies them immediately.",
@@ -122,6 +126,10 @@ export default {
     "Couldn't read the launch window setting. Please try again later.",
   "无法读取应用图标设置，请稍后重试。":
     "Couldn't read the app icon setting. Please try again later.",
+  "无法读取匿名使用数据设置，请稍后重试。":
+    "Couldn't read the anonymous usage data setting. Please try again later.",
+  "无法保存匿名使用数据设置，请稍后重试。":
+    "Couldn't save the anonymous usage data setting. Please try again later.",
 
   // 外观/语言错误来源在 src/lib/theme.ts 与 src/lib/language.ts，展示在本页
   "无法读取外观设置，已暂时使用上次的选择。":

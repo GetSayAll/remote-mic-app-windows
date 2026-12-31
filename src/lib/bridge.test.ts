@@ -20,16 +20,21 @@ import {
   latestMacroDefinitions,
   exportDiagnosticBundle,
   fetchSupplementalUpdateBadge,
+  getUsageTelemetryState,
   OFFICIAL_WEBSITE_URL,
   openAppLabel,
   openButtonProfilesMarket,
   openGitHubRepository,
   openLogDirectory,
   openOfficialWebsite,
+  openPrivacyPolicy,
   openRecommendationsWebsite,
   openTypelessHomepage,
   openVbCableDownloadPage,
   openVokieHomepage,
+  PRIVACY_POLICY_EN_URL,
+  PRIVACY_POLICY_URL,
+  privacyPolicyUrl,
   registerCommonPhraseAvailability,
   registerPresetAppNames,
   clearPresetAppNames,
@@ -38,6 +43,7 @@ import {
   saveApplicationLanguage,
   setAppIcon,
   setOpenWindowAtLaunch,
+  setUsageTelemetryEnabled,
   SHARE_WEBSITE_URL,
   shortcutCapability,
   showRecommendationsPage,
@@ -99,6 +105,35 @@ describe("sharing and app icon sync", () => {
     await expect(fetchSupplementalUpdateBadge()).resolves.toEqual({
       version: null,
       force: false,
+    });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("reads and saves the usage telemetry switch through the private IPC seams", async () => {
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    vi.mocked(invoke).mockResolvedValueOnce({ available: true, enabled: true });
+    await expect(getUsageTelemetryState()).resolves.toEqual({
+      available: true,
+      enabled: true,
+    });
+    expect(invoke).toHaveBeenCalledWith("get_usage_telemetry_state");
+
+    vi.mocked(invoke).mockResolvedValueOnce({ available: true, enabled: false });
+    await expect(setUsageTelemetryEnabled(false)).resolves.toEqual({
+      available: true,
+      enabled: false,
+    });
+    expect(invoke).toHaveBeenCalledWith("set_usage_telemetry_enabled", { enabled: false });
+
+    delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    vi.mocked(invoke).mockClear();
+    await expect(getUsageTelemetryState()).resolves.toEqual({
+      available: false,
+      enabled: false,
+    });
+    await expect(setUsageTelemetryEnabled(true)).resolves.toEqual({
+      available: false,
+      enabled: false,
     });
     expect(invoke).not.toHaveBeenCalled();
   });
@@ -670,6 +705,38 @@ describe("设置页外部入口（官网 / GitHub）", () => {
 
     expect(VOKIE_HOMEPAGE_URL).toBe("https://vokie.com/?utm_source=sayall.app");
     expect(vi.mocked(openUrl)).toHaveBeenCalledWith(VOKIE_HOMEPAGE_URL);
+  });
+
+  it("隐私政策按界面语言指向中英文页面，地址与 capability 白名单逐字一致", async () => {
+    expect(PRIVACY_POLICY_URL).toBe("https://sayall.app/privacy/");
+    expect(PRIVACY_POLICY_EN_URL).toBe("https://sayall.app/en/privacy/");
+    expect(privacyPolicyUrl("zh-Hans")).toBe(PRIVACY_POLICY_URL);
+    expect(privacyPolicyUrl("en")).toBe(PRIVACY_POLICY_EN_URL);
+
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    vi.mocked(openUrl).mockResolvedValue(undefined);
+
+    await openPrivacyPolicy("zh-Hans");
+    await openPrivacyPolicy("en");
+
+    expect(vi.mocked(openUrl).mock.calls.map(([url]) => url)).toEqual([
+      PRIVACY_POLICY_URL,
+      PRIVACY_POLICY_EN_URL,
+    ]);
+  });
+
+  it("浏览器预览下隐私政策用新标签打开", async () => {
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+
+    await openPrivacyPolicy("en");
+
+    expect(open).toHaveBeenCalledWith(
+      PRIVACY_POLICY_EN_URL,
+      "_blank",
+      "noopener,noreferrer",
+    );
+    expect(openUrl).not.toHaveBeenCalled();
+    open.mockRestore();
   });
 });
 
