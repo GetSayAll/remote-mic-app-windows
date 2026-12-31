@@ -3310,28 +3310,12 @@ fn worker_loop(
                 let was_connected = std::mem::take(&mut suspended_was_connected);
                 if preferred_device_id.is_some() {
                     let now = Instant::now();
-                    let resume_allowed = if was_connected {
+                    if was_connected {
                         recovery.start_episode(now);
-                        true
                     } else {
-                        recovery.resume_after_suspend(now)
-                    };
-                    if !resume_allowed {
-                        let previous = lock(&state).clone();
-                        *lock(&state) = ConnectionSnapshot {
-                            phase: ConnectionPhase::Disconnected,
-                            remote_name: previous.remote_name,
-                            remote_model: previous.remote_model,
-                            remote_token: previous.remote_token,
-                            last_error: Some("自动连接已暂停，点击「连接」可重试".to_owned()),
-                            ..ConnectionSnapshot::default()
-                        };
-                        apply_input_connection_phase(ConnectionPhase::Disconnected);
-                        gatt_note(
-                            "ble_recovery phase=skipped reason=budget_paused trigger=system_wake"
-                                .to_owned(),
-                        );
-                        continue;
+                        // 对齐 Mac：系统唤醒是生命周期事件而非失败握手，即使自动
+                        // 恢复预算已耗尽（paused）也必须给一次新的有限恢复窗口。
+                        recovery.resume_after_suspend(now);
                     }
                     reconnect_deadline = Some(now);
                     let previous = lock(&state).clone();

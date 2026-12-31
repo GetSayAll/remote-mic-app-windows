@@ -141,16 +141,16 @@ impl RecoveryBudget {
         self.attempts.len() as u32
     }
 
-    /// 系统睡眠唤醒：已耗尽的设备保持暂停；其余开启一个新的有限窗口，
-    /// 睡眠本身不消耗失败预算。
-    pub fn resume_after_suspend(&mut self, now: Instant) -> bool {
-        if self.paused {
-            return false;
-        }
+    /// 系统睡眠唤醒：开启一个新的有限恢复窗口。
+    ///
+    /// 对齐 Mac `RemoteConnectionRecovery`：真实唤醒是生命周期事件而非失败握手，
+    /// 自动失败预算已经耗尽（paused）也不能阻挡这次唤醒后的恢复窗口；否则用户
+    /// 唤醒电脑后会一直停在「未连接」，只能靠手动连接或实体按键挽救。
+    pub fn resume_after_suspend(&mut self, now: Instant) {
         self.attempts.clear();
+        self.paused = false;
         self.ready_at = None;
         self.deadline = Some(now + self.window);
-        true
     }
 }
 
@@ -323,16 +323,25 @@ mod tests {
     }
 
     #[test]
-    fn recovery_budget_suspend_resume_preserves_paused_state() {
+    fn recovery_budget_system_wake_bypasses_exhausted_budget() {
         let base = Instant::now();
         let mut budget = RecoveryBudget::new(Duration::from_secs(60), 3, Duration::from_secs(5));
         budget.start_episode(base);
-        budget.pause();
-        assert!(!budget.resume_after_suspend(base + Duration::from_secs(10)));
+        for index in 0..3u64 {
+            budget.record_attempt(base + Duration::from_secs(index));
+        }
+        assert!(!budget.can_schedule(base + Duration::from_secs(4), Duration::from_secs(1)));
         assert!(budget.is_paused());
 
-        budget.start_episode(base);
-        assert!(budget.resume_after_suspend(base + Duration::from_secs(10)));
+        // 对齐 Mac：唤醒后仍开启一个新的有限窗口，不被历史暂停阻挡。
+        budget.resume_after_suspend(base + Duration::from_secs(10));
         assert!(!budget.is_paused());
+        assert!(budget.can_schedule(base + Duration::from_secs(10), Duration::from_secs(1)));
+        // 新窗口仍是有限的：再次耗尽后照样暂停。
+        for index in 0..3u64 {
+            budget.record_attempt(base + Duration::from_secs(10 + index));
+        }
+        assert!(!budget.can_schedule(base + Duration::from_secs(14), Duration::from_secs(1)));
+        assert!(budget.is_paused());
     }
 }
