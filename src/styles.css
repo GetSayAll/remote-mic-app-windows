@@ -267,9 +267,9 @@ input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* !important 必须保留：组件 scoped 的 `.xxx:focus-visible[data-v-…]` 优先级
    高于这条，漏掉时遥控器注入 F24/快捷键把模态切为键盘后，鼠标点过的标题栏
    窗口按钮等仍会凭空亮出焦点环（2026-12-31：主页键打开无线麦后最小化按钮
-   被选中）。 */
-body.pointer-nav button:focus-visible,
-body.pointer-nav input:focus-visible { outline: none !important; }
+   被选中）。选择器不限于 button/input：语音键卡片是 article[role=button]
+   tabindex=0，还有 textarea 等可聚焦元素，统一在指针模态下抑制。 */
+body.pointer-nav :focus-visible { outline: none !important; }
 
 body {
   min-height: 100vh;
