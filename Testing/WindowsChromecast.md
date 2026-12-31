@@ -60,3 +60,12 @@
 - 连接页行为：显示「首次连接 Chromecast 语音遥控器」专属 4 步（准备遥控器 → 打开 Windows 蓝牙设置 → 同时长按「返回」+「主页」选择 `Chromecast Remote` → 返回扫描/连接）与独立重置指引；扫描按所选型号只列 Chromecast（型号未知记录保留），无配对或全部被过滤时给 Chromecast 专属提示；未连接且只有一个 Chromecast 候选时自动连接（不要求 Raw Input HID 在位）。运行中已连接 Chromecast、尚未显式选择来源时，控制设备页自动预选 Chromecast。
 - 小米隔离：选择小米 2 / 2 Pro 时仍显示原 5 步小米配对流程与小米文案，不出现 Chromecast 步骤；私有扩展移动端入口仍排在三个内置遥控器之后。
 - 验证：前端全量 `pnpm test` 68 文件 1090 passed；`vue-tsc --noEmit`、`vite build`、`cargo fmt --all -- --check`、`cargo test --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation` 均通过；浏览器预览（Vite + Chrome 无头 1066×800）走查控制设备页 Chromecast 卡片与 Chromecast 连接页，截图确认文字/配对步骤/设备行/右栏真机图显示正常。安装版真机全流程（真实蓝牙配对 → 自动连接 → 语音）`deferred`。
+
+## A3 / FW 26.0 遥控器配对恢复：Windows「驱动程序错误」（2026-12-31）
+
+- **现象**：A3 / FW 26.0 的 `Chromecast Remote` 在 Windows 11 配对后，蓝牙设置里显示「驱动程序错误」；对应 HOGP 子设备（`00001812`）为 `CM_PROB_FAILED_START`（Code 10，`0xC00000E5`）。此时没有 HID/Raw Input/原生 VK 输出，BthPort ETW 也收不到按键通知（Windows HOGP 未完成订阅）；但 ATVV 语音仍能连接，`GET_CAPS` 正常返回 10 字节（frame=240），只有普通键不可用。仅删除/重配 Windows 侧设备、重启 HOGP 设备或重启电脑都不能恢复。
+- **原因**：遥控器端残留旧配对导致 BLE 认证无法建立（HOGP 启动阶段 ATT 返回 `0x05 Insufficient Authentication`，随后 HCI `Authentication Failure`），Windows HOGP 驱动启动失败。
+- **真机验证有效的恢复步骤**（用户确认执行后 Windows 不再报驱动错误，HOGP 子设备与「符合 HID 标准的用户控制设备」正常出现）：
+  1. 取出两节电池，等 5 分钟。
+  2. 按住遥控器的「主页」键不放，同时装回电池，继续按住「主页」直到指示灯开始闪烁（清除遥控器端旧配对）。
+  3. 在 Windows 设置里删除 `Chromecast Remote`；然后遥控器同时长按「返回」+「主页」约 3 秒重新进入配对，Windows 添加设备选 `Chromecast Remote`；配对中和完成后多按几下方向键/OK 保持唤醒。

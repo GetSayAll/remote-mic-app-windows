@@ -20,6 +20,7 @@
 - [ ] `deferred`：旧款 A0 与 RC001/RC003 回归；全新机器首次安装未重启时 BthPort ETW 脱敏（`cast_keys notice=truncated`）下 Chromecast onboarding 按键观察需临时通道（尚未实现，单源 ETW 下该重启边界与原生吞键无关）。
 - [x] Chromecast 按键页布局与真机图对齐 Mac（2026-12-29）：按 `ChromecastMappingCanvas` 移植 650px 画布、72px 卡片、76px 行距、左列 7 键 / 右列 7 键+固定语音卡（第 5 行）、确认键右列连线 laneOffset -14；真机图替换为 411×1353 竖版素材并按 155×510 等比显示；同步「信源键」、语音卡「固定语音输入」文案与英文翻译。自动化 `passed`：前端全量 `pnpm test` 68 文件 1107 passed、`vue-tsc --noEmit`、`pnpm build`；浏览器预览截图（1067×772@2x）核对布局与图片 `passed`；安装版桌面进程内视觉复验 `deferred`。
 - [x] 二轮代码评审修复（2026-12-29）：原生键抑制只处理 Windows 从 A3 HID 转出的注入事件（非本应用 `dwExtraInfo`）且型号为 Chromecast，物理键盘方向/音量/主页键不再被吞、不再产生 30ms 门控等待，注入修饰键也不再写入 `HELD_HOTKEY_MODS`；按键页 `laneOffsetY` 只挂在确定键上，语音卡连线不再误用 -14px 上抬（对齐 Mac `laneOffset`）；清理 `TODO.md` 残留合并冲突标记。自动化 `passed`：`cargo fmt --all -- --check`、`cargo test --workspace`（`sayall-windows` 910 passed / 26 ignored、`sayall-windows-app` 260 passed / 2 ignored、collector 12 passed）、`cargo check --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation`、前端全量 `pnpm test` 68 文件 1107 passed、`pnpm build`；真机复验 `deferred`。
+- [x] A3 / FW 26.0 新遥控器配对恢复记录（2026-12-31）：Windows 蓝牙显示「Chromecast Remote · 驱动程序错误」（HOGP `00001812` Code 10 `0xC00000E5`；ATVV 语音正常、无 HID/ETW 按键通知）时，先按 `Testing/WindowsChromecast.md` 的恢复出厂步骤（取电池 5 分钟→按住主页装回电池至灯闪→Windows 删除设备后按返回+主页重新配对）清除遥控器端旧配对；实测执行后 Windows 不再报驱动错误，HOGP 与「符合 HID 标准的用户控制设备」正常出现。仅删 Windows 设备/重配/重启驱动/重启电脑均无效。
 
 ## 切换深色模式：按键动作 + 组合动作步骤（对齐 Mac，2026-12-28）
 
