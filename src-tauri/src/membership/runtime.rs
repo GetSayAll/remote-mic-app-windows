@@ -140,6 +140,19 @@ pub struct SupplementalUpdateBadge {
     pub force: bool,
 }
 
+/// 共享匿名使用数据开关的状态（设置页开关行）。
+///
+/// 匿名用量上传本身只存在于私有实现；公开宿主只提供这个开关的读取与保存
+/// 接缝，公开构建恒为不可用（`available = false`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageTelemetryState {
+    /// 当前构建与部署是否允许展示并修改该开关（kill switch 关闭时为 false）。
+    pub available: bool,
+    /// 用户当前是否共享匿名使用数据。
+    pub enabled: bool,
+}
+
 /// 会员页可展示的一个商品行（只用于显示，不是购买依据）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -387,6 +400,22 @@ pub trait MembershipRuntime: std::fmt::Debug + Send + Sync {
         Err(MembershipError::new("membership_unavailable"))
     }
 
+    /// 读取共享匿名使用数据开关状态。公开构建恒为不可用。
+    fn usage_telemetry_state(&self) -> UsageTelemetryState {
+        UsageTelemetryState {
+            available: false,
+            enabled: false,
+        }
+    }
+
+    /// 保存共享匿名使用数据开关。公开构建恒定失败；失败只回稳定错误码。
+    fn set_usage_telemetry_enabled(
+        &self,
+        _enabled: bool,
+    ) -> Result<UsageTelemetryState, MembershipError> {
+        Err(MembershipError::new("membership_unavailable"))
+    }
+
     /// 已停用：与 Mac 一致，窗口回焦不再刷新会员。保留空方法兼容旧私有组件，
     /// 宿主不再调用。
     fn on_foreground(&self) {}
@@ -454,9 +483,16 @@ mod tests {
                 .fetch_supplemental_update_badge()
                 .expect_err("fetch supplemental update badge")
                 .code,
+            runtime
+                .set_usage_telemetry_enabled(false)
+                .expect_err("set usage telemetry")
+                .code,
         ] {
             assert_eq!(code, "membership_unavailable");
         }
+        let telemetry = runtime.usage_telemetry_state();
+        assert!(!telemetry.available);
+        assert!(!telemetry.enabled);
         assert_eq!(runtime.checkout_url(), None);
         assert_eq!(runtime.payment_handoff(), None);
         assert_eq!(runtime.alipay_purchase(), None);
@@ -473,6 +509,17 @@ mod tests {
         .expect("must serialize");
         assert_eq!(json["version"], "windows-v1");
         assert_eq!(json["force"], true);
+    }
+
+    #[test]
+    fn the_usage_telemetry_state_serializes_as_camel_case() {
+        let json = serde_json::to_value(UsageTelemetryState {
+            available: true,
+            enabled: false,
+        })
+        .expect("must serialize");
+        assert_eq!(json["available"], true);
+        assert_eq!(json["enabled"], false);
     }
 
     #[test]
