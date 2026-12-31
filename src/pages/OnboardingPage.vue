@@ -6,6 +6,7 @@ import {
   connectRemote,
   endKeyObservation,
   getAudioSnapshot,
+  getChromecastVoiceMode,
   getOnboardingState,
   getOtherVoiceHotkey,
   getRuntimeSnapshot,
@@ -31,6 +32,7 @@ import {
   saveOnboardingStep,
   scanPairedRemotes,
   selectAudioEndpoint,
+  setChromecastVoiceMode,
   setMappingSuspension,
   setOtherVoiceHotkey,
   setVoiceCustomShortcuts,
@@ -42,6 +44,7 @@ import {
   type AudioEndpoint,
   type AudioSnapshot,
   type ButtonEdge,
+  type ChromecastVoiceMode,
   type KeyChord,
   type KeyCode,
   type PairedRemote,
@@ -89,6 +92,7 @@ import {
   hasFilteredOutOtherModel,
   isPhysicalControlSource,
   selectedRemoteModelForSource,
+  type PhysicalControlSource,
 } from "../onboarding/control-source";
 import { buildSidePanel } from "../onboarding/panel";
 import {
@@ -279,6 +283,9 @@ function isKnownControlSource(value: string | null | undefined): boolean {
   return isPhysicalControlSource(value) || extensionSources.some((source) => source.id === value);
 }
 const isPhysicalSource = computed(() => isPhysicalControlSource(controlSource.value));
+const physicalControlSource = computed<PhysicalControlSource>(() =>
+  isPhysicalControlSource(controlSource.value) ? controlSource.value : "xiaomi_rc003",
+);
 const selectedRemoteModel = computed(() =>
   legacyControlSourceUnscoped.value
     ? null
@@ -1116,9 +1123,13 @@ watch(
   ],
   ([current, remoteModel, persisted]) => {
     if (persisted || current !== "control_source") return;
-    if (remoteModel !== "rc001" && remoteModel !== "rc003") return;
+    if (remoteModel !== "rc001" && remoteModel !== "rc003" && remoteModel !== "chromecast") return;
     const next: OnboardingControlSource =
-      remoteModel === "rc001" ? "xiaomi_rc001" : "xiaomi_rc003";
+      remoteModel === "rc001"
+        ? "xiaomi_rc001"
+        : remoteModel === "rc003"
+          ? "xiaomi_rc003"
+          : "chromecast";
     if (controlSource.value === next) return;
     controlSource.value = next;
   },
@@ -1175,9 +1186,9 @@ function handleButtonEdge(edge: ButtonEdge): void {
     return;
   }
   if (step.value === "controls") {
-    // 静音键不参与本步骤（2026-11-24 用户要求）：不计数、不改变纠偏状态，
-    // 与 ControlsStep 的展示清单共用同一份来源。
-    if (!isOnboardingControlButton(edge.button)) return;
+    // 展示与计数共用按型号清单：小米不计数静音；Chromecast 计数其 14 个实际按键。
+    const model = props.runtime?.platform.connection.remoteModel ?? "unknown";
+    if (!isOnboardingControlButton(edge.button, model)) return;
     const counts = observedButtons.value;
     const next = (counts.get(edge.button) ?? 0) + 1;
     counts.set(edge.button, next);
@@ -1204,7 +1215,13 @@ function stopButtonObservation(): void {
 async function scanRemotes(mode: "auto" | "manual" | "entry" = "manual"): Promise<void> {
   if (scanning.value) return;
   scanning.value = true;
-  scanMessage.value = t("正在寻找小米遥控器…");
+  const model = selectedRemoteModel.value;
+  scanMessage.value =
+    model === "chromecast"
+      ? t("正在寻找 Chromecast 语音遥控器…")
+      : model === "rc001" || model === "rc003"
+        ? t("正在寻找小米遥控器…")
+        : t("正在寻找遥控器…");
   const started = performance.now();
   // 脱敏：device.id / 名称不进日志，只记录扫描方式与数量（auto = ②步自动连接触发）。
   reportStepAction("remote", "scan_requested", "unknown", { detail: mode });
@@ -1215,14 +1232,30 @@ async function scanRemotes(mode: "auto" | "manual" | "entry" = "manual"): Promis
       scanMessage.value =
         selectedRemoteModel.value === "rc001"
           ? t("没有找到已配对的小米蓝牙遥控器 2；请确认型号，或返回上一步切换控制设备。")
-          : t("没有找到已配对的小米蓝牙遥控器 2 Pro；请确认型号，或返回上一步切换控制设备。");
-    } else {
+          : selectedRemoteModel.value === "rc003"
+            ? t("没有找到已配对的小米蓝牙遥控器 2 Pro；请确认型号，或返回上一步切换控制设备。")
+            : t("没有找到已配对的 Chromecast 语音遥控器；请完成配对，或返回上一步切换控制设备。");
+    } else if (selectedRemoteModel.value === "chromecast") {
+      scanMessage.value =
+        visible.length === 0
+          ? t("当前没有已配对设备，请先按上方配对步骤完成配对。")
+          : visible.length === 1
+            ? t("找到 1 个已配对的 Chromecast 语音遥控器")
+            : t("找到 {count} 个已配对的 Chromecast 语音遥控器", { count: visible.length });
+    } else if (selectedRemoteModel.value === "rc001" || selectedRemoteModel.value === "rc003") {
       scanMessage.value =
         visible.length === 0
           ? t("当前没有已配对设备，请先按上方配对步骤完成配对。")
           : visible.length === 1
             ? t("找到 1 个已配对的小米遥控器")
             : t("找到 {count} 个已配对的小米遥控器", { count: visible.length });
+    } else {
+      scanMessage.value =
+        visible.length === 0
+          ? t("当前没有已配对设备，请先按上方配对步骤完成配对。")
+          : visible.length === 1
+            ? t("找到 1 个已配对的遥控器")
+            : t("找到 {count} 个已配对的遥控器", { count: visible.length });
     }
     reportStepAction("remote", "scan_requested", "passed", {
       detail: `${mode}_found_${devices.value.length}`,
@@ -1313,6 +1346,9 @@ const shouldAutoConnectRemote = computed(() => {
     return selected !== null && connectedModel !== "unknown" && connectedModel !== selected;
   }
   if (phase !== "idle") return false;
+  // Chromecast 普通键走 BthPort ETW，不依赖 Raw Input 的 HID 接口在位；
+  // 选中 Chromecast 并扫描到唯一候选即可自动连接。小米仍需输入通道在位。
+  if (selectedRemoteModel.value === "chromecast") return true;
   // 系统里确实有遥控器（输入通道已在位）才值得自动连接；还没配对时保持手动流程。
   return (platform?.rawInput.phase ?? "stopped") === "ready";
 });
@@ -2666,8 +2702,61 @@ const voiceFailureCardPending = computed(() => {
   );
 });
 
-/** Typeless 是点按触发：向导第⑥步的测试文案必须换成「按一下开始、再按一下结束」。 */
-const voiceToolTapMode = computed(() => stagedTool.value === "typeless");
+/** 点按模式：Typeless 按键工具本身是点按；Chromecast 取决于语音输入页选择的模式
+ *（默认按一次说话；按住说话模式仍按“按住”引导）。小米遥控器保持原口径。 */
+const isChromecastRemote = computed(
+  () => props.runtime?.platform.connection.remoteModel === "chromecast",
+);
+const chromecastVoiceMode = ref<ChromecastVoiceMode>("toggle");
+const savingChromecastVoiceMode = ref(false);
+const chromecastVoiceModeMessage = ref("");
+const voiceToolTapMode = computed(() =>
+  isChromecastRemote.value
+    ? chromecastVoiceMode.value === "toggle"
+    : stagedTool.value === "typeless",
+);
+
+async function refreshChromecastVoiceModeForOnboarding(): Promise<void> {
+  if (!isChromecastRemote.value) return;
+  try {
+    chromecastVoiceMode.value = await getChromecastVoiceMode();
+  } catch {
+    // 读取失败按默认点按模式展示（与设置页默认值一致）。
+  }
+}
+
+async function selectChromecastVoiceModeForOnboarding(mode: ChromecastVoiceMode): Promise<void> {
+  if (!isChromecastRemote.value || savingChromecastVoiceMode.value) return;
+  const sessionActive =
+    voicePhase.value === "streaming" ||
+    voicePhase.value === "waiting_end" ||
+    voicePhase.value === "waiting_transcript";
+  if (!sessionActive && chromecastVoiceMode.value !== mode) {
+    savingChromecastVoiceMode.value = true;
+    chromecastVoiceModeMessage.value = "";
+    try {
+      chromecastVoiceMode.value = await setChromecastVoiceMode(mode);
+    } catch {
+      chromecastVoiceModeMessage.value = t("操作没有完成，请稍后重试");
+    } finally {
+      savingChromecastVoiceMode.value = false;
+    }
+  }
+  // 点击切换按钮会把焦点从测试框移走；不补回焦点时下一次按语音键会先被判
+  // 「输入框没有聚焦」再重开一轮。
+  if (!sessionActive) {
+    await focusVoiceBox();
+  }
+}
+
+watch(isChromecastRemote, (active) => {
+  chromecastVoiceModeMessage.value = "";
+  if (active && step.value === "voice_test") {
+    void refreshChromecastVoiceModeForOnboarding();
+  }
+});
+
+const voiceToolIsTypeless = computed(() => stagedTool.value === "typeless");
 
 const voiceAudioText = computed(() => {
   const name =
@@ -2788,6 +2877,7 @@ async function startVoiceTestSession(): Promise<void> {
     await prepareVoiceToolStep();
   }
   voiceAttemptCount += 1;
+  await refreshChromecastVoiceModeForOnboarding();
   let snapshot: RuntimeSnapshot;
   try {
     snapshot = await getRuntimeSnapshot();
@@ -3159,6 +3249,7 @@ function onVoiceTerminal(terminal: VoiceAttemptTerminal): void {
       code,
       voiceAudioHealth,
       voiceToolTapMode.value,
+      voiceToolIsTypeless.value,
     );
     if (code === "voice.no_transcript") {
       // 音频完整度可能比 props 里的旧值更新：失败瞬间现读一次运行时快照。
@@ -3178,6 +3269,7 @@ function onVoiceTerminal(terminal: VoiceAttemptTerminal): void {
               code,
               audioHealth,
               voiceToolTapMode.value,
+              voiceToolIsTypeless.value,
             );
           }
         })
@@ -3416,6 +3508,7 @@ async function retryVoiceTest(): Promise<void> {
           <RemoteStep
             v-else-if="step === 'remote' && isPhysicalSource"
             :runtime="runtime"
+            :control-source="physicalControlSource"
             :devices="visibleDevices"
             :scanning="scanning"
             :scan-message="scanMessage"
@@ -3496,6 +3589,9 @@ async function retryVoiceTest(): Promise<void> {
             :hotkey-text="hotkeyLabel"
             :audio-text="voiceAudioText"
             :tap-mode="voiceToolTapMode"
+            :chromecast-voice-mode="isChromecastRemote ? chromecastVoiceMode : null"
+            :chromecast-voice-mode-saving="savingChromecastVoiceMode"
+            :chromecast-voice-mode-message="chromecastVoiceModeMessage"
             :copy="extensionStepCopy?.voiceTest"
             :tool="stagedTool"
             :shortcut-options="shortcutOptions"
@@ -3509,11 +3605,13 @@ async function retryVoiceTest(): Promise<void> {
             @blur="onVoiceBoxBlur"
             @retry="retryVoiceTest"
             @shortcut-cancelled="resetVoiceObservationAfterDialogCancel"
+            @select-chromecast-voice-mode="selectChromecastVoiceModeForOnboarding"
           />
           <ControlsStep
             v-else-if="step === 'controls'"
             :observed="observedList"
             :voice-key-mistake="voiceKeyMistake"
+            :remote-model="runtime?.platform.connection.remoteModel ?? null"
             :copy="extensionStepCopy?.controls"
           />
           <CompleteStep
@@ -5073,6 +5171,9 @@ async function retryVoiceTest(): Promise<void> {
 }
 
 /* 测试一下（第 2 页底部，与「语音输入」页顶部同款） */
+.onboarding-step .onboarding-voice-mode-card {
+  margin-top: 12px;
+}
 .onboarding-step .voice-test-card {
   display: flex;
   align-items: flex-start;

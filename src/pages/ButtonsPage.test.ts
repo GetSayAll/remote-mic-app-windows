@@ -296,7 +296,7 @@ const runtime: RuntimeSnapshot = {
 };
 
 async function mountPage(
-  model: "rc001" | "rc003" | "unknown" = "rc003",
+  model: "rc001" | "rc003" | "chromecast" | "unknown" = "rc003",
   initialEditor: { button: "ok"; trigger: "single" | "double" | "long" } | null = null,
 ): Promise<VueWrapper> {
   const snapshot =
@@ -831,6 +831,69 @@ describe("buttons mapping page", () => {
     const voiceCard = wrapper.find(".voice-card");
     expect(voiceCard.text()).toContain("语音键");
     expect(voiceCard.text()).toContain("语音触发键");
+  });
+
+  it("uses the Chromecast layout: Chromecast photo, 14 keys incl. side volume keys, no TV/Menu", async () => {
+    const wrapper = await mountPage("chromecast");
+    expect(wrapper.find(".remote-photo img").attributes("src")).toBe(
+      "/chromecast-remote-photo@2x.png",
+    );
+    const cards = wrapper.findAll(".mapping-card");
+    expect(cards).toHaveLength(15);
+    expect(wrapper.findAll(".mapping-cell")).toHaveLength(42);
+    const labels = cards
+      .filter((card) => !card.classes().includes("voice-card"))
+      .map((card) => card.find(".mapping-card-title strong").text());
+    for (const label of [
+      "YouTube 键",
+      "Netflix 键",
+      "信源键",
+      "音量 +",
+      "音量 −",
+    ]) {
+      expect(labels).toContain(label);
+    }
+    expect(labels).not.toContain("TV 键");
+    expect(labels).not.toContain("菜单键");
+    const voiceCard = wrapper.find(".voice-card");
+    expect(voiceCard.text()).toContain("语音键");
+    expect(voiceCard.classes()).toContain("right");
+    expect(voiceCard.classes()).not.toContain("center");
+    expect(voiceCard.text()).toContain("固定语音输入");
+    expect(voiceCard.text()).toContain(
+      "用语音键直接使用遥控器麦克风传输语音；该键不能作为普通按键重新配置。",
+    );
+    // 对齐 Mac ChromecastMappingCanvas：650px 画布、左右 7+8 张卡、语音卡固定右列第 5 行。
+    expect(wrapper.find(".mapping-canvas").classes()).toContain("chromecast");
+    expect(wrapper.find(".mapping-canvas").attributes("style")).toContain("height: 650px");
+    expect(wrapper.find(".remote-photo").attributes("style")).toContain("width: 155px");
+    expect(wrapper.find(".remote-photo").attributes("style")).toContain("height: 510px");
+    expect(cards.filter((card) => card.classes().includes("left"))).toHaveLength(7);
+    const rightCards = cards.filter((card) => card.classes().includes("right"));
+    expect(rightCards).toHaveLength(8);
+    expect(rightCards.filter((card) => !card.classes().includes("voice-card"))).toHaveLength(7);
+    const topOf = (label: string): number => {
+      const card = cards.find((item) => item.text().includes(label))!;
+      const match = card.attributes("style")?.match(/top:\s*([\d.]+)px/);
+      return Number(match?.[1]);
+    };
+    // 首行中心 45.6 − 卡高 72/2 = 9.6；语音卡在右列第 5 行（45.6 + 76×4 − 36 = 313.6）。
+    expect(topOf("上键")).toBeCloseTo(9.6, 1);
+    expect(topOf("确定键")).toBeCloseTo(9.6, 1);
+    expect(topOf("音量 −")).toBeCloseTo(237.6, 1);
+    expect(voiceCard.attributes("style")).toContain("313.6px");
+    expect(topOf("静音键")).toBeCloseTo(389.6, 1);
+    // 对齐 Mac laneOffset：只有确定键（第 8 条连线）右列走线上抬 14px，语音卡连线不上抬。
+    const paths = wrapper.findAll(".mapping-connections path");
+    expect(paths).toHaveLength(15);
+    const curveY = (index: number): { startY: number; control1Y: number } => {
+      const numbers = (paths[index]!.attributes("d") ?? "").match(/-?[\d.]+/g)?.map(Number) ?? [];
+      return { startY: numbers[1]!, control1Y: numbers[3]! };
+    };
+    const okCurve = curveY(7);
+    expect(okCurve.control1Y).toBeCloseTo(okCurve.startY - 14, 1);
+    const voiceCurve = curveY(14);
+    expect(voiceCurve.control1Y).toBeCloseTo(voiceCurve.startY, 1);
   });
 
   it("clicking the voice card opens the voice input page", async () => {

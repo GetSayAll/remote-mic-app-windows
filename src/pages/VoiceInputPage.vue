@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import HotkeyEditorDialog from "../components/HotkeyEditorDialog.vue";
+import ChromecastVoiceModeCard from "../components/ChromecastVoiceModeCard.vue";
 import ImeAutoSwitchCard from "../components/ImeAutoSwitchCard.vue";
 import { useImeAutoSwitch } from "../lib/ime-auto-switch";
 import { OTHER_CHORD_OPTIONS } from "../lib/voice-hotkey-options";
@@ -18,11 +19,13 @@ import {
   voiceAudioDegradedText,
 } from "../lib/voice-audio-health";
 import type {
+  ChromecastVoiceMode,
   KeyChord,
   RuntimeSnapshot,
   VoiceInputTool,
 } from "../lib/bridge";
 import {
+  getChromecastVoiceMode,
   getOtherVoiceHotkey,
   getTypelessInstallation,
   getVoiceCustomShortcuts,
@@ -39,6 +42,7 @@ import {
   reportVoiceInputEvent,
   restoreVoiceInputTool,
   saveOtherVoiceShortcut,
+  setChromecastVoiceMode,
   setOtherVoiceHotkey,
   setVoiceCustomShortcuts,
   setVoiceHoldHotkey,
@@ -66,6 +70,50 @@ const hotkeyDialogRef = ref<InstanceType<typeof HotkeyEditorDialog> | null>(null
 /** 当前选择的输入工具；null = 尚未读取（或从未选择过，正在推断）。 */
 const voiceInputTool = ref<VoiceInputTool | null>(null);
 const savingVoiceInputTool = ref(false);
+const isChromecastRemote = computed(
+  () => props.runtime?.platform.connection.remoteModel === "chromecast",
+);
+const chromecastVoiceMode = ref<ChromecastVoiceMode>("toggle");
+const savingChromecastVoiceMode = ref(false);
+const chromecastVoiceModeMessage = ref("");
+const voiceTestPlaceholder = computed(() =>
+  isChromecastRemote.value && chromecastVoiceMode.value === "toggle"
+    ? t("点一下语音键开始，再点一下结束，比如说：按一下语音键说话会自动转成文字")
+    : t("鼠标放到这里，按住语音键说话，比如说：按住语音键说话会自动转成文字"),
+);
+
+async function refreshChromecastVoiceMode(): Promise<void> {
+  if (!isChromecastRemote.value) return;
+  try {
+    chromecastVoiceMode.value = await getChromecastVoiceMode();
+  } catch {
+    // 读取失败保持当前显示（默认按一次说话）；下次打开或切换设备再同步。
+  }
+}
+
+async function selectChromecastVoiceMode(mode: ChromecastVoiceMode): Promise<void> {
+  if (
+    voiceSessionLocked.value ||
+    savingChromecastVoiceMode.value ||
+    chromecastVoiceMode.value === mode
+  ) {
+    return;
+  }
+  savingChromecastVoiceMode.value = true;
+  chromecastVoiceModeMessage.value = "";
+  try {
+    chromecastVoiceMode.value = await setChromecastVoiceMode(mode);
+  } catch (error) {
+    chromecastVoiceModeMessage.value = actionErrorText("chromecast voice mode", error);
+  } finally {
+    savingChromecastVoiceMode.value = false;
+  }
+}
+
+watch(isChromecastRemote, (active) => {
+  chromecastVoiceModeMessage.value = "";
+  if (active) void refreshChromecastVoiceMode();
+});
 /** 自动切换输入法：状态机与向导共用（src/lib/ime-auto-switch.ts），界面用 ImeAutoSwitchCard。 */
 const imeAuto = useImeAutoSwitch({
   isActive: () => voiceInputTool.value === "other",
@@ -827,6 +875,11 @@ const voiceSessionLocked = computed(() => {
 });
 
 const headerSubtitle = computed(() => {
+  if (isChromecastRemote.value) {
+    return chromecastVoiceMode.value === "toggle"
+      ? t("按一下开始，再按一下结束，让表达更轻松")
+      : t("开口即文字：按住说，松开停，让表达快一步");
+  }
   const tool = voiceInputTool.value;
   if (!tool) return t("开口即文字：按住说，松开停，让表达快一步");
   if (isAppTool(tool) && appToolInstalled(tool) === false) {
@@ -900,6 +953,11 @@ const setupSteps = computed<string[]>(() => {
 });
 
 const useSteps = computed<string[]>(() => {
+  if (isChromecastRemote.value) {
+    return chromecastVoiceMode.value === "toggle"
+      ? [t("按一下语音键开始说话"), t("说一句话"), t("说完再按一下结束")]
+      : [t("按住语音键"), t("说一句话"), t("说完松开即可")];
+  }
   if (voiceInputTool.value === "typeless") {
     return [
       t("遥控器：按住语音键说话，松开结束"),
@@ -938,6 +996,7 @@ async function initializeVoicePage(): Promise<void> {
     imeAuto.refreshAll(),
     refreshVokieInstallation(),
     refreshTypelessInstallation(),
+    refreshChromecastVoiceMode(),
   ]);
   if (unmounted) return;
   pageReady.value = true;
@@ -974,6 +1033,14 @@ onUnmounted(() => {
       <p class="page-subtitle voice-input-subtitle">{{ headerSubtitle }}</p>
     </header>
 
+    <ChromecastVoiceModeCard
+      v-if="isChromecastRemote"
+      :mode="chromecastVoiceMode"
+      :disabled="voiceSessionLocked || savingChromecastVoiceMode"
+      :error-message="chromecastVoiceModeMessage"
+      @select="selectChromecastVoiceMode"
+    />
+
     <section class="voice-test-card" aria-labelledby="voice-test-title">
       <div class="voice-test-icon" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none">
@@ -994,7 +1061,7 @@ onUnmounted(() => {
             class="voice-test-input"
             type="text"
             :aria-label="t('测试一下')"
-            :placeholder="t('鼠标放到这里，按住语音键说话，比如说：按住语音键说话会自动转成文字')"
+            :placeholder="voiceTestPlaceholder"
             autocomplete="off"
             spellcheck="false"
           />

@@ -13,12 +13,20 @@ const props = defineProps<{ panel: SidePanel }>();
 /** 没有检查卡的步骤（准备/完成）在单栏折叠时不渲染空侧栏；见页面媒体查询。 */
 const hasCheckCard = computed(() => Boolean(props.panel.cardTitle && props.panel.rows?.length));
 const isRemotePhoto = computed(
-  () => props.panel.visual === "remote" || props.panel.visual === "remote-rc001",
+  () =>
+    props.panel.visual === "remote" ||
+    props.panel.visual === "remote-rc001" ||
+    props.panel.visual === "remote-chromecast",
 );
-const remotePhotoSrc = computed(() =>
-  props.panel.visual === "remote-rc001"
-    ? "/RC001-remote-photo@2x.webp"
-    : "/RC003-remote-photo@2x.webp",
+const remotePhotoSrc = computed(() => {
+  if (props.panel.visual === "remote-rc001") return "/RC001-remote-photo@2x.webp";
+  if (props.panel.visual === "remote-chromecast") return "/chromecast-remote-photo@2x.png";
+  return "/RC003-remote-photo@2x.webp";
+});
+const remotePhotoAlt = computed(() =>
+  props.panel.visual === "remote-chromecast"
+    ? t("Chromecast 语音遥控器示意图")
+    : t("小米蓝牙语音遥控器示意图"),
 );
 /** 扩展自定义插图在矮窗折叠时仍保留。 */
 const keepVisual = computed(() => props.panel.keepVisual === true);
@@ -38,7 +46,7 @@ const WAVE = [14, 30, 46, 30, 54, 22, 34];
         v-else-if="isRemotePhoto"
         class="side-photo"
         :src="remotePhotoSrc"
-        :alt="t('小米蓝牙语音遥控器示意图')"
+        :alt="remotePhotoAlt"
         draggable="false"
       />
       <template v-else-if="props.panel.visual === 'app'">

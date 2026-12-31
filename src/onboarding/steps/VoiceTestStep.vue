@@ -11,8 +11,9 @@
  *   onFocus/onBlur/readValue/clearBox/focusBox 的语义。
  */
 import { computed, nextTick, ref } from "vue";
+import ChromecastVoiceModeCard from "../../components/ChromecastVoiceModeCard.vue";
 import HotkeyEditorDialog from "../../components/HotkeyEditorDialog.vue";
-import { type KeyCode, type VoiceInputTool } from "../../lib/bridge";
+import { type ChromecastVoiceMode, type KeyCode, type VoiceInputTool } from "../../lib/bridge";
 import {
   shortcutIdentity,
   type VoiceShortcutOption,
@@ -33,6 +34,10 @@ const props = defineProps<{
   audioText: string;
   /** Typeless：语音键是「按一下开始、再按一下结束」，文案与等待状态随之切换。 */
   tapMode: boolean;
+  /** Chromecast 已连接时显示语音键模式切换；其他型号为 null。 */
+  chromecastVoiceMode?: ChromecastVoiceMode | null;
+  chromecastVoiceModeSaving?: boolean;
+  chromecastVoiceModeMessage?: string;
   /** 构建期扩展来源覆盖等待/引导文案。 */
   copy?: {
     waitingTap?: string;
@@ -62,6 +67,7 @@ const emit = defineEmits<{
   blur: [];
   retry: [];
   shortcutCancelled: [];
+  selectChromecastVoiceMode: [mode: ChromecastVoiceMode];
 }>();
 
 const box = ref<HTMLInputElement | null>(null);
@@ -206,11 +212,17 @@ const oneTimeSteps = computed<string[]>(() => {
   ];
 });
 
-const everyTimeSteps = computed<string[]>(() => [
-  t("按住语音键"),
-  t("说一句话"),
-  t("说完松开即可"),
-]);
+const everyTimeSteps = computed<string[]>(() =>
+  props.tapMode
+    ? [t("按一下语音键开始说话"), t("说一句话"), t("说完再按一下结束")]
+    : [t("按住语音键"), t("说一句话"), t("说完松开即可")],
+);
+
+const testPlaceholder = computed(() =>
+  props.tapMode
+    ? t("点一下语音键开始，再点一下结束，比如说：按一下语音键说话会自动转成文字")
+    : t("鼠标放到这里，按住语音键说话，比如说：按住语音键说话会自动转成文字"),
+);
 
 function onFocus(): void {
   emit("focus");
@@ -365,6 +377,15 @@ defineExpose({ focusBox, clearBox, readValue });
       </section>
     </article>
 
+    <ChromecastVoiceModeCard
+      v-if="props.chromecastVoiceMode"
+      class="onboarding-voice-mode-card"
+      :mode="props.chromecastVoiceMode"
+      :disabled="sessionLocked || props.chromecastVoiceModeSaving === true"
+      :error-message="props.chromecastVoiceModeMessage"
+      @select="emit('selectChromecastVoiceMode', $event)"
+    />
+
     <section class="voice-test-card onboarding-test-card">
       <div class="voice-test-icon" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none">
@@ -383,7 +404,7 @@ defineExpose({ focusBox, clearBox, readValue });
             ref="box"
             class="voice-test-input onboarding-voice-input"
             type="text"
-            :placeholder="t('鼠标放到这里，按住语音键说话，比如说：按住语音键说话会自动转成文字')"
+            :placeholder="testPlaceholder"
             autocomplete="off"
             spellcheck="false"
             @input="$emit('input')"

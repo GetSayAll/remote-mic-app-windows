@@ -36,8 +36,8 @@
     "createUpdaterArtifacts": true,
     "publisher": "GetSayAll",
     "category": "Productivity",
-    "shortDescription": "把 RC001/RC003 遥控器的语音和按键桥接到 Windows",
-    "longDescription": "无线麦 SayAll Windows 版通过公开 Windows API 接收 RC001 和 RC003 遥控器的语音和普通按键。",
+    "shortDescription": "把小米与 Chromecast 遥控器的语音和按键桥接到 Windows",
+    "longDescription": "无线麦 SayAll Windows 版通过公开 Windows API 接收小米蓝牙语音遥控器 2、2 Pro 和 Chromecast 语音遥控器的语音和普通按键。",
     "icon": [
       "icons/app-icons/faceted-duck-256.png",
       "icons/app-icons/faceted-duck.ico"
