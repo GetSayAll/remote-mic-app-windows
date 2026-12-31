@@ -1014,6 +1014,14 @@ impl VoiceArbiter {
             *owner = None;
         }
     }
+
+    fn owns(&self, key: &str) -> bool {
+        self.owner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .is_some_and(|claim| claim.key == key)
+    }
 }
 
 #[cfg(test)]
@@ -1038,6 +1046,8 @@ mod voice_arbiter_tests {
         let second = state_with(VoiceSessionState::Idle);
 
         assert!(arbiter.try_begin("a", &first));
+        assert!(arbiter.owns("a"));
+        assert!(!arbiter.owns("b"));
         // 另一支在抢占宽限内被拒（即使占用方快照暂未写成 Streaming）。
         assert!(!arbiter.try_begin("b", &second));
         // 同一支重复开始保持成功（MIC_OPEN 与 STREAM_START 两次判断）。
@@ -1045,9 +1055,12 @@ mod voice_arbiter_tests {
 
         // 释放后另一支立即可开始。
         arbiter.release("a");
+        assert!(!arbiter.owns("a"));
         assert!(arbiter.try_begin("b", &second));
+        assert!(arbiter.owns("b"));
         // 非占用方释放不影响当前占用。
         arbiter.release("a");
+        assert!(arbiter.owns("b"));
         assert!(!arbiter.try_begin("a", &first));
     }
 
@@ -1240,6 +1253,15 @@ fn voice_begin_allowed(state: &Arc<Mutex<ConnectionSnapshot>>) -> bool {
 
 fn voice_release() {
     current_link_context(|context| context.voice_arbiter.release(&context.key));
+}
+
+/// 共享语音资源（音频会话、输入法恢复、剪贴板粘贴、使用统计）只属于当前
+/// 语音 owner。非 owner 设备的断连/重连不得清理它们：多遥控器分支里每个
+/// 离线设备 worker 每隔几秒重试连接，每次 `attempt_connection` 都会走
+/// `invalidate_connection`，无差别中断会让另一支正在说话的语音在约 1 秒内
+/// 被截断（只有 9120/153120 个样本送入虚拟麦克风，识别无文字）。
+fn voice_owned_here() -> bool {
+    current_link_context(|context| context.voice_arbiter.owns(&context.key)).unwrap_or(true)
 }
 
 fn note_link_session_active(active: bool) {
@@ -4056,25 +4078,30 @@ fn invalidate_connection(
     connection_generation: &mut u64,
     usage: &UsageCounters,
 ) -> Result<(), PlatformError> {
-    crate::voice_clipboard_paste::cancel();
+    let owns_voice = voice_owned_here();
+    if owns_voice {
+        crate::voice_clipboard_paste::cancel();
+        crate::ime_switch::finish_active_voice_session();
+        // 断连 / 睡眠 / 重连：Typeless 的第一次点按若已成功，必须补第二次点按，
+        // 否则它会一直占用麦克风录音，后续语音输入全部失效。
+        abort_typeless_tap(typeless_tap, send_input, audio);
+        usage.finish_voice_session();
+    }
     *connection_generation = connection_generation.wrapping_add(1);
     release_voice_hold_hotkey(send_input, held_hotkey);
     release_virtual_hid_hold_async(held_virtual_hid, "connection_reset");
-    crate::ime_switch::finish_active_voice_session();
-    // 断连 / 睡眠 / 重连：Typeless 的第一次点按若已成功，必须补第二次点按，
-    // 否则它会一直占用麦克风录音，后续语音输入全部失效。
-    abort_typeless_tap(typeless_tap, send_input, audio);
-    usage.finish_voice_session();
     let mut cleanup_errors = Vec::new();
-    if let Err(error) = audio.interrupt_session() {
-        cleanup_errors.push(format!("音频中断：{error}"));
+    if owns_voice {
+        if let Err(error) = audio.interrupt_session() {
+            cleanup_errors.push(format!("音频中断：{error}"));
+        }
     }
     if let Err(error) = close_session(session) {
         cleanup_errors.push(error.to_string());
     }
     pipeline.interrupt();
     *pipeline = AtvvVoicePipeline::default();
-    // 多遥控器（2026-12-24）：断连/切换的重置路径释放语音互斥占用。
+    // 多遥控器（2026-12-24）：断连/切换的重置路径释放本设备的语音互斥占用。
     voice_release();
     if cleanup_errors.is_empty() {
         Ok(())
