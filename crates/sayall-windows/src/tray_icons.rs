@@ -43,6 +43,20 @@ pub(crate) fn invoke_tray_icon(
     candidates: &[&str],
     process_exe_names: &[&str],
 ) -> TrayInvokeResult {
+    let started = std::time::Instant::now();
+    let outcome = invoke_tray_icon_inner(candidates, process_exe_names);
+    crate::ble::gatt_note(format!(
+        "tray_icons action=invoke method={} matched={} submitted={} elapsed_ms={}",
+        outcome.method,
+        outcome.matched,
+        outcome.submitted,
+        started.elapsed().as_millis()
+    ));
+    outcome
+}
+
+#[cfg(windows)]
+fn invoke_tray_icon_inner(candidates: &[&str], process_exe_names: &[&str]) -> TrayInvokeResult {
     use windows::Win32::UI::Accessibility::IUIAutomation;
     use windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN;
 
