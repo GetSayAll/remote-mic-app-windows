@@ -88,16 +88,40 @@ fn invoke_tray_icon_inner(candidates: &[&str], process_exe_names: &[&str]) -> Tr
         }
     }
 
+    let submitted_at = std::time::Instant::now();
     let result = crate::focus_windows::with_automation(move |automation: &IUIAutomation| {
+        let entered_at = std::time::Instant::now();
+        crate::ble::gatt_note(format!(
+            "tray_icons action=uia_begin queue_ms={}",
+            entered_at
+                .saturating_duration_since(submitted_at)
+                .as_millis()
+        ));
+        let timed_invoke = |element: &windows::Win32::UI::Accessibility::IUIAutomationElement,
+                            invocation: &'static str| {
+            let started = std::time::Instant::now();
+            let outcome = invoke_element(element, invocation);
+            crate::ble::gatt_note(format!(
+                "tray_icons action=invoke_element invocation={} method={} elapsed_ms={}",
+                invocation,
+                outcome.method,
+                started.elapsed().as_millis()
+            ));
+            outcome
+        };
         let tray = find_tray_element(automation);
         let tray_elements = tray
             .as_ref()
             .map(|tray| notify_icon_elements(automation, tray));
+        crate::ble::gatt_note(format!(
+            "tray_icons action=uia_elements elapsed_ms={}",
+            entered_at.elapsed().as_millis()
+        ));
         // 1) 直显区按托盘提示文本匹配（既有路径，覆盖绝大多数有 tooltip 的应用）。
         if !candidates.is_empty() {
             if let Some(elements) = tray_elements.as_deref() {
                 if let Some(element) = find_by_name(elements, &candidates) {
-                    return invoke_element(&element, "visible");
+                    return timed_invoke(&element, "visible");
                 }
             }
         }
@@ -115,7 +139,7 @@ fn invoke_tray_icon_inner(candidates: &[&str], process_exe_names: &[&str]) -> Tr
         }
         if let Some(elements) = tray_elements.as_deref() {
             if let Some(element) = find_by_rect(elements, &icon_rects) {
-                return invoke_element(&element, "visible");
+                return timed_invoke(&element, "visible");
             }
         }
 
@@ -133,7 +157,7 @@ fn invoke_tray_icon_inner(candidates: &[&str], process_exe_names: &[&str]) -> Tr
                     matched: true,
                 };
             };
-            if !invoke_element(&toggle, "overflow_toggle").submitted {
+            if !timed_invoke(&toggle, "overflow_toggle").submitted {
                 return TrayInvokeResult {
                     submitted: false,
                     method: "overflow_toggle_invoke_failed",
@@ -158,7 +182,7 @@ fn invoke_tray_icon_inner(candidates: &[&str], process_exe_names: &[&str]) -> Tr
         let found = find_by_rect(&overflow_elements, &icon_rects)
             .or_else(|| find_by_name(&overflow_elements, &candidates));
         match found {
-            Some(element) => invoke_element(&element, "overflow"),
+            Some(element) => timed_invoke(&element, "overflow"),
             None => TrayInvokeResult {
                 submitted: false,
                 method: "overflow_icon_not_found",

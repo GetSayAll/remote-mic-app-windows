@@ -2970,6 +2970,7 @@ fn activate_process_windows(pids: &std::collections::HashSet<u32>) -> RunningAct
 /// EnumWindows 回调（extern "system" ABI，无捕获）。
 #[cfg(windows)]
 mod win_impl {
+    use windows::core::w;
     use windows::core::BOOL;
     use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
@@ -2985,11 +2986,12 @@ mod win_impl {
         KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_MENU,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetForegroundWindow, GetPhysicalCursorPos, GetWindow, GetWindowLongW,
-        GetWindowPlacement, GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId,
-        IsIconic, IsWindowVisible, SetForegroundWindow, SetWindowPos, ShowWindow,
-        SwitchToThisWindow, GWL_EXSTYLE, GW_OWNER, HWND_NOTOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SW_HIDE, SW_RESTORE, SW_SHOW, WINDOWPLACEMENT, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        CreateWindowExW, DestroyWindow, GetClassNameW, GetForegroundWindow, GetPhysicalCursorPos,
+        GetWindow, GetWindowLongW, GetWindowPlacement, GetWindowRect, GetWindowTextLengthW,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, SetWindowPos,
+        ShowWindow, SwitchToThisWindow, GWL_EXSTYLE, GW_OWNER, HWND_NOTOPMOST, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_RESTORE, SW_SHOW, WINDOWPLACEMENT, WINDOW_EX_STYLE,
+        WINDOW_STYLE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     };
 
     /// 隐藏候选最多记录/尝试的个数：覆盖"消息窗口 + 主窗口 + 辅助窗口"这类组合即可，
@@ -3080,14 +3082,35 @@ mod win_impl {
     /// AttachThreadInput/SetForegroundWindow；`SwitchToThisWindow` 是任务栏/
     /// Alt+Tab 使用的系统入口，实测可跨完整性把目标窗口切到前台。
     pub(super) unsafe fn switch_to_this_window(hwnd: HWND) -> bool {
+        // SwitchToThisWindow 要求调用线程有消息队列；引擎线程/阻塞线程通常没有，
+        // 先创建一个隐藏窗口建立队列（实测无队列时调用静默无效）。
+        let hidden = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            w!("SayAllSwitchForeground"),
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            None,
+            None,
+        );
         SwitchToThisWindow(hwnd, true);
+        let mut activated = false;
         for _ in 0..8 {
             if foreground_matches_window(GetForegroundWindow().0 as isize, hwnd.0 as isize) {
-                return true;
+                activated = true;
+                break;
             }
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
-        false
+        if let Ok(hidden) = hidden {
+            let _ = DestroyWindow(hidden);
+        }
+        activated
     }
 
     /// 复核"已知的那个隐藏窗口"是否已经由应用自己显示出来（有界）。
