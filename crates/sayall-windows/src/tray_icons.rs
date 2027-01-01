@@ -109,6 +109,29 @@ fn invoke_tray_icon_inner(candidates: &[&str], process_exe_names: &[&str]) -> Tr
             ));
             outcome
         };
+        let try_native_click =
+            |element: &windows::Win32::UI::Accessibility::IUIAutomationElement| {
+                let rect = (unsafe { element.CurrentBoundingRectangle() }).ok()?;
+                let width = i64::from(rect.right - rect.left);
+                let height = i64::from(rect.bottom - rect.top);
+                if !(1..=200).contains(&width) || !(1..=200).contains(&height) {
+                    return None;
+                }
+                let x = (i64::from(rect.left) + width / 2) as i32;
+                let y = (i64::from(rect.top) + height / 2) as i32;
+                let started = std::time::Instant::now();
+                let outcome = crate::foreground_relay::request_click(x, y);
+                crate::ble::gatt_note(format!(
+                    "tray_icons action=native_click result={:?} elapsed_ms={}",
+                    outcome,
+                    started.elapsed().as_millis()
+                ));
+                outcome.ok().map(|()| TrayInvokeResult {
+                    submitted: true,
+                    method: "native_tray_click",
+                    matched: true,
+                })
+            };
         let tray = find_tray_element(automation);
         let tray_elements = tray
             .as_ref()
@@ -121,6 +144,9 @@ fn invoke_tray_icon_inner(candidates: &[&str], process_exe_names: &[&str]) -> Tr
         if !candidates.is_empty() {
             if let Some(elements) = tray_elements.as_deref() {
                 if let Some(element) = find_by_name(elements, &candidates) {
+                    if let Some(result) = try_native_click(&element) {
+                        return result;
+                    }
                     return timed_invoke(&element, "visible");
                 }
             }
@@ -139,6 +165,9 @@ fn invoke_tray_icon_inner(candidates: &[&str], process_exe_names: &[&str]) -> Tr
         }
         if let Some(elements) = tray_elements.as_deref() {
             if let Some(element) = find_by_rect(elements, &icon_rects) {
+                if let Some(result) = try_native_click(&element) {
+                    return result;
+                }
                 return timed_invoke(&element, "visible");
             }
         }
@@ -182,7 +211,9 @@ fn invoke_tray_icon_inner(candidates: &[&str], process_exe_names: &[&str]) -> Tr
         let found = find_by_rect(&overflow_elements, &icon_rects)
             .or_else(|| find_by_name(&overflow_elements, &candidates));
         match found {
-            Some(element) => timed_invoke(&element, "overflow"),
+            Some(element) => {
+                try_native_click(&element).unwrap_or_else(|| timed_invoke(&element, "overflow"))
+            }
             None => TrayInvokeResult {
                 submitted: false,
                 method: "overflow_icon_not_found",
