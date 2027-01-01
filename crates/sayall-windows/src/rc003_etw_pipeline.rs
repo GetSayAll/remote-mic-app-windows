@@ -215,6 +215,37 @@ fn address_bytes_from_token(token: &str) -> Option<[u8; 6]> {
     Some(address_bytes_from_u64(value))
 }
 
+/// RC003 ETW 绑定/推理的地址候选：只可能是 RC003 或尚未识别型号的地址。
+/// 已知其他型号（RC001、Chromecast）与 RC003 共享 ATVV 服务 UUID、也会发出
+/// mentions_rc003 的发现帧，不能算作 RC003 预期地址，也不能作为盲推目标；
+/// 同时存在它们时必须关闭「唯一候选」盲推，否则会把它们的连接误绑成 RC003。
+fn rc003_etw_address_eligible(model: Option<crate::RemoteModel>) -> bool {
+    matches!(
+        model,
+        None | Some(crate::RemoteModel::Unknown) | Some(crate::RemoteModel::Rc003)
+    )
+}
+
+fn expected_rc003_addresses_from(addresses: &[(u64, Option<crate::RemoteModel>)]) -> Vec<[u8; 6]> {
+    addresses
+        .iter()
+        .filter(|(_, model)| rc003_etw_address_eligible(*model))
+        .map(|(address, _)| address_bytes_from_u64(*address))
+        .collect()
+}
+
+fn rc003_inference_allowed_from(models: &[Option<crate::RemoteModel>]) -> bool {
+    models
+        .iter()
+        .all(|model| rc003_etw_address_eligible(*model))
+}
+
+/// D2 改绑只允许活动设备是 RC003（或无活动信息/启动过渡态）；活动设备是
+/// 其它已知型号时 fail-open，避免把非 RC003 遥控器的 HID 接口改绑。
+fn d2_rebind_model_allows(active: Option<crate::RemoteModel>) -> bool {
+    !matches!(active, Some(model) if model != crate::RemoteModel::Rc003)
+}
+
 /// 生产地址来源（Phase 3）：环境变量（门禁）优先，否则用应用已连接的遥控器
 /// 地址集合（`remote_target`，随 BLE 会话发布/清除）。动态求值——BLE 会话
 /// 通常晚于管线线程就绪。
@@ -225,26 +256,22 @@ fn current_expected_addresses() -> Vec<[u8; 6]> {
     if let Some(address) = expected_address_from_env() {
         return vec![address];
     }
-    // 多遥控器（2026-12-24）：Chromecast 连接不得交给 RC003 绑定（与 RC003 共享
-    // ATVV 服务 UUID，误绑会触发 D2 改绑）；按已知型号排除 Chromecast 设备地址。
-    crate::remote_target::addresses()
+    let addresses: Vec<(u64, Option<crate::RemoteModel>)> = crate::remote_target::addresses()
         .into_iter()
-        .filter(|address| {
-            crate::ble::remote_model_for_address(*address) != Some(crate::RemoteModel::Chromecast)
-        })
-        .map(address_bytes_from_u64)
-        .collect()
+        .map(|address| (address, crate::ble::remote_model_for_address(address)))
+        .collect();
+    expected_rc003_addresses_from(&addresses)
 }
 
-/// 同时存在已记住/已连接的 Chromecast 时，禁止把“唯一 RC003 地址”盲推给
-/// 未知地址的连接：Chromecast 与 RC003 共享 ATVV 服务 UUID，也会发
-/// mentions_rc003 发现帧，盲推会让 Chromecast 连接抢走小米 token。
+/// 同时存在已连接的非 RC003 遥控器（Chromecast / RC001）时，禁止把“唯一
+/// RC003 地址”盲推给未知地址的连接：它们与 RC003 共享 ATVV 服务 UUID，也会发
+/// mentions_rc003 发现帧，盲推会让他机连接抢走小米 token。
 fn rc003_inference_allowed() -> bool {
-    !crate::remote_target::addresses()
+    let models: Vec<Option<crate::RemoteModel>> = crate::remote_target::addresses()
         .into_iter()
-        .any(|address| {
-            crate::ble::remote_model_for_address(address) == Some(crate::RemoteModel::Chromecast)
-        })
+        .map(crate::ble::remote_model_for_address)
+        .collect();
+    rc003_inference_allowed_from(&models)
 }
 
 fn pair_unique_if_allowed(binding: &mut BindingSet, expected: &[[u8; 6]]) -> Vec<(u16, String)> {
@@ -588,6 +615,21 @@ fn connection_is_cast(cast_connections: &BTreeMap<u16, [u8; 6]>, connection: u16
         .map(|address| {
             crate::ble::remote_model_for_address(crate::bthport_etw::address_u64(address))
                 == Some(crate::RemoteModel::Chromecast)
+        })
+        .unwrap_or(false)
+}
+
+/// 连接地址已确认属于非 RC003 的已知遥控器（Chromecast / RC001）。它们与
+/// RC003 共享 ATVV 服务 UUID 或同属小米 ATVV，也会触发 `mentions_rc003`
+/// 的发现帧；Discovery 分支必须先按地址排除，避免给这些连接建出无 token
+/// 的 RC003 绑定状态（RC001 没有 CastDiscovery 兜底清理，状态会一直残留）。
+fn connection_is_known_non_rc003(connections: &BTreeMap<u16, [u8; 6]>, connection: u16) -> bool {
+    connections
+        .get(&connection)
+        .map(|address| {
+            !rc003_etw_address_eligible(crate::ble::remote_model_for_address(
+                crate::bthport_etw::address_u64(address),
+            ))
         })
         .unwrap_or(false)
 }
@@ -1318,9 +1360,9 @@ fn run_pipeline(
             })) => {
                 if cast_states.contains_key(&connection)
                     || cast_discoveries.contains(&connection)
-                    || connection_is_cast(&cast_connections, connection)
+                    || connection_is_known_non_rc003(&cast_connections, connection)
                 {
-                    // 同一连接上的 AB5E 发现：Chromecast 不进入 RC003 绑定。
+                    // 同一连接上的 ATVV/AB5E 发现：Chromecast / RC001 不进入 RC003 绑定。
                     continue;
                 }
                 if probe && !seen.0 {
@@ -2044,10 +2086,7 @@ fn run_pipeline(
         // 多遥控器（2026-12-24）：D2 改绑只针对当前活动的 RC003；活动设备是
         // Chromecast/RC001 时 fail-open，避免把非 RC003 设备改绑。
         // 无活动会话信息（None：测试/仅 RC003 场景）时保持旧行为。
-        let d2_model_allows = !matches!(
-            crate::ble::active_remote_model(),
-            Some(model) if model != crate::RemoteModel::Rc003
-        );
+        let d2_model_allows = d2_rebind_model_allows(crate::ble::active_remote_model());
         let d2_owner = if d2_model_allows {
             owner.current()
         } else {
@@ -2134,6 +2173,15 @@ fn send_edges(
         let Some(button) = etw_button_for_usage(edge.usage, ordinary_requested) else {
             continue;
         };
+        // 多遥控器（2026-12-24，对齐 Mac「操作实体遥控器时页面自动切到对应设备」）：
+        // ETW 派发的按下沿也算操作——先切当前活动设备，再走安全门。即使该键因
+        // 原生仍在交付（D2 当前 fail-open，活动设备是其他遥控器）被门控跳过，
+        // 这次物理操作也必须把活动设备切回 RC003，下一拍才会恢复 D2 改绑。
+        if edge.down {
+            if let Some(device) = device {
+                crate::remote_target::activate_matching(device);
+            }
+        }
         if ordinary_requested && is_etw_ordinary_gated(button) {
             let (raw_live, raw_age_ms, phase, matched) = raw_input_snapshot
                 .lock()
@@ -2172,13 +2220,6 @@ fn send_edges(
                     ));
                     continue;
                 }
-            }
-        }
-        // 多遥控器（2026-12-24，对齐 Mac「操作实体遥控器时页面自动切到对应设备」）：
-        // ETW 派发的按下沿也算操作——切换当前活动设备（hub 活动同步跟随）。
-        if edge.down {
-            if let Some(device) = device {
-                crate::remote_target::activate_matching(device);
             }
         }
         let edge = crate::raw_input::ButtonEdge {
@@ -3090,6 +3131,78 @@ mod tests {
         }
         drop(events_tx);
         pipeline.join().expect("pipeline thread");
+    }
+
+    /// RC001 新接入时的隔离：RC001 与 RC003 共享 ATVV 服务 UUID，会和
+    /// Chromecast 一样产生 mentions_rc003 的发现帧。已知 Rc001 既不能进入
+    /// RC003 的预期地址集合（否则 D2 归属门永远等不到它的 token、RC003
+    /// 原生 TV/Home/语音泄漏），也不能让「唯一候选」盲推继续生效。
+    #[test]
+    fn rc001_connection_is_excluded_from_rc003_expected_and_blocks_inference() {
+        use crate::RemoteModel;
+        let rc003 = 0x00C0_5D39_C2D9_DBu64;
+        let rc001 = 0x00E8_5540_B1B7_6Bu64;
+        let cast = 0x0000_4754_5145_A82Au64;
+
+        // RC001 型号尚未读出（Unknown）：计入候选使预期数变成 2，Discovery
+        // 不会命中「唯一候选」盲推分支。
+        let unknown_phase = [
+            (rc003, Some(RemoteModel::Rc003)),
+            (rc001, Some(RemoteModel::Unknown)),
+        ];
+        assert_eq!(
+            expected_rc003_addresses_from(&unknown_phase),
+            vec![address_bytes_from_u64(rc003), address_bytes_from_u64(rc001)],
+            "型号未知时保留候选，避免把 RC001 的连接误当成唯一 RC003 盲推"
+        );
+
+        // RC001 型号读出后：从 RC003 预期集合剔除（D2 归属门可恢复），但
+        // 它仍与 RC003 共享 ATVV，必须继续关闭盲推。
+        let known_phase = [
+            (rc003, Some(RemoteModel::Rc003)),
+            (rc001, Some(RemoteModel::Rc001)),
+        ];
+        assert_eq!(
+            expected_rc003_addresses_from(&known_phase),
+            vec![address_bytes_from_u64(rc003)],
+            "RC001 不得作为 RC003 的 ETW 归属目标"
+        );
+        assert!(
+            !rc003_inference_allowed_from(&[Some(RemoteModel::Rc003), Some(RemoteModel::Rc001)]),
+            "RC001 在场时必须关闭唯一候选盲推"
+        );
+        assert!(!rc003_inference_allowed_from(&[
+            Some(RemoteModel::Rc003),
+            Some(RemoteModel::Chromecast)
+        ]));
+        assert!(rc003_inference_allowed_from(&[Some(RemoteModel::Rc003)]));
+        assert!(rc003_inference_allowed_from(&[
+            Some(RemoteModel::Rc003),
+            Some(RemoteModel::Unknown)
+        ]));
+
+        // 两支 RC003 仍各自保留预期地址，归属门与双小米配对不受影响。
+        let two_rc003 = address_bytes_from_u64(rc003);
+        let other_rc003 = address_bytes_from_u64(rc001);
+        let entries = [
+            (rc003, Some(RemoteModel::Rc003)),
+            (rc001, Some(RemoteModel::Rc003)),
+            (cast, Some(RemoteModel::Chromecast)),
+        ];
+        assert_eq!(
+            expected_rc003_addresses_from(&entries),
+            vec![two_rc003, other_rc003]
+        );
+    }
+
+    #[test]
+    fn d2_rebind_model_gate_fails_open_for_non_rc003_remotes() {
+        use crate::RemoteModel;
+        assert!(d2_rebind_model_allows(None));
+        assert!(d2_rebind_model_allows(Some(RemoteModel::Rc003)));
+        assert!(!d2_rebind_model_allows(Some(RemoteModel::Rc001)));
+        assert!(!d2_rebind_model_allows(Some(RemoteModel::Chromecast)));
+        assert!(!d2_rebind_model_allows(Some(RemoteModel::Unknown)));
     }
 
     #[test]

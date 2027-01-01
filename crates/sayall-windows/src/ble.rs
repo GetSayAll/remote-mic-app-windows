@@ -561,9 +561,22 @@ fn voice_audio_health_token(health: VoiceAudioHealth) -> &'static str {
 #[cfg(test)]
 mod voice_audio_rate_tests {
     use super::{
-        classify_voice_audio_rate, voice_audio_health_token, VoiceAudioHealth,
-        VOICE_DEGRADED_SAMPLE_RATE_HZ,
+        classify_voice_audio_rate, should_recover_voice_rate, voice_audio_health_token,
+        VoiceAudioHealth, VOICE_DEGRADED_SAMPLE_RATE_HZ,
     };
+
+    #[test]
+    fn voice_rate_probe_flags_only_slow_streams() {
+        // 900ms 窗口：正常 A3 约 27 帧、A0 约 36 帧；掉速的 A3 约 6 帧。
+        assert!(!should_recover_voice_rate(27, 900));
+        assert!(!should_recover_voice_rate(36, 900));
+        assert!(should_recover_voice_rate(6, 900));
+        assert!(should_recover_voice_rate(0, 900));
+        // 边界：恰好 15 帧/秒不算低速，低于才触发恢复。
+        assert!(!should_recover_voice_rate(15, 1_000));
+        assert!(should_recover_voice_rate(14, 1_000));
+        assert!(!should_recover_voice_rate(0, 0));
+    }
 
     #[test]
     fn full_rate_sessions_are_full() {
@@ -2341,8 +2354,77 @@ fn worker_loop(
     // 现场（Win10 + 快速启动 + Realtek 8852）的循环根因在 OS/驱动层，
     // 应用侧重连改不了它，但需要能一次日志拉取就认出这个形状。
     let mut disconnect_loop = DisconnectLoopDetector::new();
+    // 语音流起流后 900ms 探测一次真实通知速率；低速（<15 帧/秒）时自动重试
+    // 高吞吐连接参数请求并再探测一次（0=未开始，1=首次等待，2=重试后等待，3=完成）。
+    let mut voice_rate_probe_stage: u8 = 0;
+    let mut voice_rate_probe_due: Option<Instant> = None;
+    let mut voice_rate_probe_baseline: u64 = 0;
 
     loop {
+        if pipeline.state() == VoiceSessionState::Streaming
+            && session
+                .as_ref()
+                .is_some_and(|active| active.model == RemoteModel::Chromecast)
+        {
+            let now = Instant::now();
+            match voice_rate_probe_stage {
+                0 => {
+                    voice_rate_probe_baseline = AUDIO_NOTIFY_COUNT.load(Ordering::Relaxed);
+                    voice_rate_probe_due = Some(now + VOICE_RATE_PROBE_DELAY);
+                    voice_rate_probe_stage = 1;
+                }
+                1 if voice_rate_probe_due.is_some_and(|due| now >= due) => {
+                    let callbacks = AUDIO_NOTIFY_COUNT
+                        .load(Ordering::Relaxed)
+                        .saturating_sub(voice_rate_probe_baseline);
+                    let elapsed_ms = VOICE_RATE_PROBE_DELAY.as_millis() as u64;
+                    let low = should_recover_voice_rate(callbacks, elapsed_ms);
+                    let params = session
+                        .as_ref()
+                        .map(|active| {
+                            connection_parameters_short(read_connection_parameters(&active.device))
+                        })
+                        .unwrap_or_else(|| "none".to_owned());
+                    gatt_note(format!(
+                        "cast_voice action=rate_probe stage=initial dev={link_key} callbacks={callbacks} elapsed_ms={elapsed_ms} result={} params={params}",
+                        if low { "low" } else { "ok" }
+                    ));
+                    if low {
+                        request_voice_throughput_params(
+                            &mut session,
+                            "cast_voice_low_rate",
+                            &link_key,
+                        );
+                    }
+                    voice_rate_probe_baseline = AUDIO_NOTIFY_COUNT.load(Ordering::Relaxed);
+                    voice_rate_probe_due = Some(now + VOICE_RATE_PROBE_DELAY);
+                    voice_rate_probe_stage = 2;
+                }
+                2 if voice_rate_probe_due.is_some_and(|due| now >= due) => {
+                    let callbacks = AUDIO_NOTIFY_COUNT
+                        .load(Ordering::Relaxed)
+                        .saturating_sub(voice_rate_probe_baseline);
+                    let elapsed_ms = VOICE_RATE_PROBE_DELAY.as_millis() as u64;
+                    let low = should_recover_voice_rate(callbacks, elapsed_ms);
+                    let params = session
+                        .as_ref()
+                        .map(|active| {
+                            connection_parameters_short(read_connection_parameters(&active.device))
+                        })
+                        .unwrap_or_else(|| "none".to_owned());
+                    gatt_note(format!(
+                        "cast_voice action=rate_probe stage=after_retry dev={link_key} callbacks={callbacks} elapsed_ms={elapsed_ms} result={} params={params}",
+                        if low { "low" } else { "ok" }
+                    ));
+                    voice_rate_probe_due = None;
+                    voice_rate_probe_stage = 3;
+                }
+                _ => {}
+            }
+        } else {
+            voice_rate_probe_stage = 0;
+            voice_rate_probe_due = None;
+        }
         let voice_stall_deadline = if pipeline.state() == VoiceSessionState::Streaming {
             last_voice_audio_at.map(|last| last + VOICE_AUDIO_STALL_TIMEOUT)
         } else {
@@ -2356,7 +2438,10 @@ fn worker_loop(
         let deadline = nearest_deadline(
             nearest_deadline(
                 nearest_deadline(capabilities_deadline, reconnect_deadline),
-                nearest_deadline(extend_deadline, voice_stall_deadline),
+                nearest_deadline(
+                    nearest_deadline(extend_deadline, voice_stall_deadline),
+                    voice_rate_probe_due,
+                ),
             ),
             nearest_deadline(
                 typeless_tap.next_deadline(),
@@ -2604,14 +2689,13 @@ fn worker_loop(
                                         active.chromecast_voice.on_open_write_result(now, success)
                                     });
                                     gatt_note(format!(
-                                        "cast_voice action=mic_open result={}",
+                                        "cast_voice action=mic_open result={} dev={link_key}",
                                         if success { "passed" } else { "failed" }
                                     ));
                                     if outcome == Some(ChromecastOpenWriteOutcome::Failed) {
-                                        gatt_note(
-                                            "cast_voice action=latch phase=failed reason=mic_open_write_failed"
-                                                .to_owned(),
-                                        );
+                                        gatt_note(format!(
+                                            "cast_voice action=latch phase=failed reason=mic_open_write_failed dev={link_key}"
+                                        ));
                                         let failed_session = pipeline.session_id();
                                         transcript_capture.cancel_audio();
                                         abort_voice_session(
@@ -2633,10 +2717,9 @@ fn worker_loop(
                                     }
                                 }
                                 Some(ChromecastTimerAction::LatchFailed) => {
-                                    gatt_note(
-                                        "cast_voice action=latch phase=failed reason=no_response"
-                                            .to_owned(),
-                                    );
+                                    gatt_note(format!(
+                                        "cast_voice action=latch phase=failed reason=no_response dev={link_key}"
+                                    ));
                                     let failed_session = pipeline.session_id();
                                     transcript_capture.cancel_audio();
                                     abort_voice_session(
@@ -2823,8 +2906,13 @@ fn worker_loop(
                 capabilities_deadline = None;
                 backoff.reset();
                 recovery.reset();
-                transcript_capture.cancel("disconnected");
-                transcript_pending_started = false;
+                // 回眸捕获是共享资源：只有当前语音 owner 断开才收尾；断开另一支
+                // 遥控器（例如 RC001 未在说话却被用户断开）不得取消正在说话的
+                // 遥控器的回眸基线/录音。
+                if voice_owned_here() {
+                    transcript_capture.cancel("disconnected");
+                    transcript_pending_started = false;
+                }
                 let result = invalidate_connection(
                     &mut session,
                     &mut pipeline,
@@ -3055,6 +3143,7 @@ fn worker_loop(
                         .session_id()
                         .map_or_else(|| "unknown".to_owned(), |id| id.to_string());
                     handle_control(
+                        &link_key,
                         &mut session,
                         &mut pipeline,
                         &state,
@@ -3238,11 +3327,14 @@ fn worker_loop(
                 connection_generation: message_generation,
                 observation,
             } => {
-                gatt_note(connection_params_event_note(
-                    message_generation,
-                    connection_generation,
-                    session.is_some(),
-                    observation,
+                gatt_note(format!(
+                    "{} dev={link_key}",
+                    connection_params_event_note(
+                        message_generation,
+                        connection_generation,
+                        session.is_some(),
+                        observation,
+                    )
                 ));
             }
             WorkerMessage::CallbackError {
@@ -5146,12 +5238,33 @@ fn read_connection_parameters(device: &BluetoothLEDevice) -> ConnectionParameter
 /// Windows/遥控器改成高延迟参数（如 interval=10、latency=79），A3 麦克风
 /// 通知频率会掉到约 7 帧/秒（正常 33 帧/秒），写进虚拟线的音频严重断续，
 /// 外部输入法拿不到连续语音。开流时重新请求一次并持有到下次请求/清理。
-fn request_voice_throughput_params(session: &mut Option<BleSession>, trigger: &'static str) {
+///
+/// 2027-01-02：先 Close 上一份请求再发起新请求。旧实现直接覆盖
+/// `params_request`（旧 WinRT 请求对象被 drop 而未 Close），Windows 对同一
+/// 连接只认一个未关闭的偏好请求，导致开流时的重请求不生效（真机 2.0.41：
+/// 旧款 A3 只有约 6 帧/秒、日志只有 `requested` 没有 `changed`）。
+/// 日志同时带匿名设备 token（与设置里的设备键一致，不含地址）与请求前读回。
+fn request_voice_throughput_params(
+    session: &mut Option<BleSession>,
+    trigger: &'static str,
+    dev: &str,
+) {
     let Some(active) = session.as_mut() else {
         return;
     };
+    let before = connection_parameters_short(read_connection_parameters(&active.device));
     let Ok(parameters) = BluetoothLEPreferredConnectionParameters::ThroughputOptimized() else {
+        gatt_note(format!(
+            "conn_params phase=requested mode=throughput_optimized trigger={trigger} dev={dev} result=preset_unavailable before={before}"
+        ));
         return;
+    };
+    let previous_closed = match active.params_request.take() {
+        Some(previous) => match previous.Close() {
+            Ok(()) => "ok",
+            Err(_) => "err",
+        },
+        None => "none",
     };
     match active
         .device
@@ -5160,15 +5273,40 @@ fn request_voice_throughput_params(session: &mut Option<BleSession>, trigger: &'
         Ok(request) => {
             active.params_request = Some(request);
             gatt_note(format!(
-                "conn_params phase=requested mode=throughput_optimized trigger={trigger} connection_generation={}",
+                "conn_params phase=requested mode=throughput_optimized trigger={trigger} dev={dev} before={before} previous_closed={previous_closed} connection_generation={}",
                 active.connection_generation
             ));
         }
         Err(error) => gatt_note(format!(
-            "conn_params phase=completed terminal_result=failed trigger={trigger} reason=request_failed hresult=0x{:08X}",
+            "conn_params phase=completed terminal_result=failed trigger={trigger} dev={dev} before={before} previous_closed={previous_closed} reason=request_failed hresult=0x{:08X}",
             error.code().0 as u32
         )),
     }
+}
+
+fn connection_parameters_short(observation: ConnectionParametersObservation) -> String {
+    match observation {
+        ConnectionParametersObservation::Observed {
+            interval_units,
+            latency_events,
+            timeout_units,
+        } => format!("{interval_units}/{latency_events}/{timeout_units}"),
+        ConnectionParametersObservation::Unavailable(hresult) => {
+            format!("unavailable:0x{hresult:08X}")
+        }
+        ConnectionParametersObservation::NotConnected => "not_connected".to_owned(),
+    }
+}
+
+/// 语音流起流后短窗口探测：正常 A3 240B 帧约 30 帧/秒、A0 约 40 帧/秒；
+/// 多遥控器下掉到约 6 帧/秒时外部输入法无法识别（真机 2026-12-29/2027-01-02）。
+/// 低于 15 帧/秒视为低速率并触发一次参数重请求（纯函数，单测覆盖）。
+const VOICE_RATE_PROBE_DELAY: Duration = Duration::from_millis(900);
+const VOICE_RATE_PROBE_MIN_CALLBACKS_PER_SEC: u64 = 15;
+
+fn should_recover_voice_rate(callbacks: u64, elapsed_ms: u64) -> bool {
+    elapsed_ms > 0
+        && callbacks.saturating_mul(1_000) < elapsed_ms * VOICE_RATE_PROBE_MIN_CALLBACKS_PER_SEC
 }
 
 /// 连接参数 A/B 诊断开关（2026-11-30 现场）：
@@ -5528,6 +5666,7 @@ fn close_chromecast_streams(
 }
 
 fn handle_control(
+    link_key: &str,
     session: &mut Option<BleSession>,
     pipeline: &mut AtvvVoicePipeline,
     state: &Arc<Mutex<ConnectionSnapshot>>,
@@ -5582,13 +5721,13 @@ fn handle_control(
                 });
             match outcome {
                 ChromecastStartOutcome::BeginFirstPress => {
-                    request_voice_throughput_params(session, "cast_voice_start");
+                    request_voice_throughput_params(session, "cast_voice_start", link_key);
                     let mode = session
                         .as_ref()
                         .map(|active| active.chromecast_voice.mode().log_token())
                         .unwrap_or("unknown");
                     gatt_note(format!(
-                        "cast_voice action=physical_down stream={stream_id} mode={mode}"
+                        "cast_voice action=physical_down stream={stream_id} mode={mode} dev={link_key}"
                     ));
                 }
                 ChromecastStartOutcome::SustainedSecondPress => {
@@ -5601,7 +5740,7 @@ fn handle_control(
                         *last_voice_audio_at = Some(now);
                         *extend_deadline = Some(now + MICROPHONE_EXTEND_INTERVAL);
                         gatt_note(format!(
-                            "cast_voice action=second_tap phase=sustain stream={stream_id}"
+                            "cast_voice action=second_tap phase=sustain stream={stream_id} dev={link_key}"
                         ));
                     }
                     return;
@@ -5614,12 +5753,12 @@ fn handle_control(
                     *last_voice_audio_at = Some(now);
                     *extend_deadline = Some(now + MICROPHONE_EXTEND_INTERVAL);
                     gatt_note(format!(
-                        "cast_voice action=physical_down phase=duplicate stream={stream_id}"
+                        "cast_voice action=physical_down phase=duplicate stream={stream_id} dev={link_key}"
                     ));
                     return;
                 }
                 ChromecastStartOutcome::HostStreamGranted => {
-                    request_voice_throughput_params(session, "cast_host_stream");
+                    request_voice_throughput_params(session, "cast_host_stream", link_key);
                     if let Err(error) = pipeline.switch_stream(stream_id) {
                         lock(state).last_error = Some(error.to_string());
                     } else {
@@ -5629,7 +5768,7 @@ fn handle_control(
                         *last_voice_audio_at = Some(now);
                         *extend_deadline = Some(now + MICROPHONE_EXTEND_INTERVAL);
                         gatt_note(format!(
-                            "cast_voice action=latch phase=granted stream={stream_id} callbacks={}",
+                            "cast_voice action=latch phase=granted stream={stream_id} callbacks={} dev={link_key}",
                             AUDIO_NOTIFY_COUNT.load(Ordering::Relaxed)
                         ));
                     }
@@ -5637,7 +5776,7 @@ fn handle_control(
                 }
                 ChromecastStartOutcome::BounceIgnored => {
                     gatt_note(format!(
-                        "cast_voice action=bounce_ignored stream={stream_id}"
+                        "cast_voice action=bounce_ignored stream={stream_id} dev={link_key}"
                     ));
                     return;
                 }
@@ -5666,7 +5805,7 @@ fn handle_control(
                     );
                     *extend_deadline = None;
                     gatt_note(format!(
-                        "cast_voice action=latch phase=pending reason=first_tap_release duration_ms={duration_ms} close_physical={} callbacks={}",
+                        "cast_voice action=latch phase=pending reason=first_tap_release duration_ms={duration_ms} close_physical={} callbacks={} dev={link_key}",
                         stream_id_token(close_physical),
                         AUDIO_NOTIFY_COUNT.load(Ordering::Relaxed)
                     ));
@@ -5689,7 +5828,7 @@ fn handle_control(
                         *extend_deadline = None;
                     }
                     gatt_note(format!(
-                        "cast_voice action=debounce reason=rapid_second_tap duration_ms={duration_ms} close_physical={}",
+                        "cast_voice action=debounce reason=rapid_second_tap duration_ms={duration_ms} close_physical={} dev={link_key}",
                         stream_id_token(close_physical)
                     ));
                     return;
@@ -5707,7 +5846,7 @@ fn handle_control(
                         [close_physical, close_host].into_iter().flatten().collect(),
                     );
                     gatt_note(format!(
-                        "cast_voice action=stop reason={} duration_ms={duration_ms} close_physical={} close_host={}",
+                        "cast_voice action=stop reason={} duration_ms={duration_ms} close_physical={} close_host={} dev={link_key}",
                         end.log_token(),
                         stream_id_token(close_physical),
                         stream_id_token(close_host)
@@ -6023,7 +6162,7 @@ fn handle_control(
                 press_path(attempt_hotkey.is_some()).to_owned()
             };
             gatt_note(format!(
-                "voice_attempt session={session_id} tool={} path={} voice_owner={} fg_self={} fg_pid={} fg_class={} fg_hkl={:#010X} fg_focus={} since_tool_select_ms={} since_hotkey_change_ms={}",
+                "voice_attempt session={session_id} tool={} path={} voice_owner={} fg_self={} fg_pid={} fg_class={} fg_hkl={:#010X} fg_focus={} since_tool_select_ms={} since_hotkey_change_ms={} dev={link_key}",
                 crate::ime::tool_label(attempt_tool),
                 attempt_path,
                 if physical_path.is_some() {
@@ -6467,7 +6606,7 @@ fn handle_control(
             let samples = *active_voice_samples;
             if let Some((rate_hz, health)) = classify_voice_audio_rate(samples, duration_ms) {
                 gatt_note(format!(
-                    "voice_audio_rate result={} rate_hz={rate_hz} samples={samples} duration_ms={duration_ms} expected_hz={VOICE_EXPECTED_SAMPLE_RATE_HZ}",
+                    "voice_audio_rate result={} rate_hz={rate_hz} samples={samples} duration_ms={duration_ms} expected_hz={VOICE_EXPECTED_SAMPLE_RATE_HZ} dev={link_key}",
                     voice_audio_health_token(health)
                 ));
                 let mut snapshot = lock(state);
