@@ -236,6 +236,24 @@ fn current_expected_addresses() -> Vec<[u8; 6]> {
         .collect()
 }
 
+/// 同时存在已记住/已连接的 Chromecast 时，禁止把“唯一 RC003 地址”盲推给
+/// 未知地址的连接：Chromecast 与 RC003 共享 ATVV 服务 UUID，也会发
+/// mentions_rc003 发现帧，盲推会让 Chromecast 连接抢走小米 token。
+fn rc003_inference_allowed() -> bool {
+    !crate::remote_target::addresses()
+        .into_iter()
+        .any(|address| {
+            crate::ble::remote_model_for_address(address) == Some(crate::RemoteModel::Chromecast)
+        })
+}
+
+fn pair_unique_if_allowed(binding: &mut BindingSet, expected: &[[u8; 6]]) -> Vec<(u16, String)> {
+    if !rc003_inference_allowed() {
+        return Vec::new();
+    }
+    binding.pair_unique_unassigned(expected)
+}
+
 /// 多遥控器（2026-12-24）：每连接一个独立的单设备 [`BindingState`]。
 ///
 /// 不同 RC003 的 BLE 连接句柄各自观察发现/完成/0x0064 通知，互不干扰：
@@ -398,13 +416,28 @@ impl BindingSet {
 
     /// 发现响应：已知非目标的连接忽略（防误绑）；命中目标的连接各自绑定。
     fn observe_discovery(&mut self, connection: u16, expected: &[[u8; 6]], fresh: bool) {
+        self.observe_discovery_with_inference(connection, expected, fresh, true);
+    }
+
+    /// `allow_inference=false` 用于同时存在其他型号（Chromecast）遥控器的场景：
+    /// Chromecast 与 RC003 共享 ATVV 服务 UUID，也会发出 mentions_rc003 的发现帧；
+    /// 未取得地址前盲推唯一 RC003 地址会把 Chromecast 连接误绑成小米遥控器，
+    /// 真实小米连接反而拿不到 token（2.0.31 三键/语音/Home 失效根因）。
+    fn observe_discovery_with_inference(
+        &mut self,
+        connection: u16,
+        expected: &[[u8; 6]],
+        fresh: bool,
+        allow_inference: bool,
+    ) {
         let target = match self.addresses.get(&connection).copied() {
             Some(address) if !expected.is_empty() && !expected.contains(&address) => return,
             Some(address) => (!expected.is_empty()).then_some(address),
             None => {
-                // 只有唯一预期地址、且该地址尚未被另一个连接占用时才敢推断；
-                // 否则新连接会抢走旧遥控器的 token（2.0.31 双小米三键失效根因）。
-                if expected.len() == 1 && !self.token_assigned_to_other(connection, &expected[0]) {
+                if allow_inference
+                    && expected.len() == 1
+                    && !self.token_assigned_to_other(connection, &expected[0])
+                {
                     self.inferred_tokens
                         .insert(connection, address_token_for(&expected[0]));
                     Some(expected[0])
@@ -415,6 +448,29 @@ impl BindingSet {
         };
         let state = self.states.entry(connection).or_default();
         state.observe_discovery_expected(connection, target, fresh && target.is_some());
+    }
+
+    /// 连接已被证实是 Chromecast：移除它此前可能占用的 RC003 绑定/token，
+    /// 释放小米地址给真正的小米连接。返回需要释放的边沿与 token。
+    fn forget_cast_connection(
+        &mut self,
+        connection: u16,
+    ) -> Option<(Vec<KeyEdge>, Option<String>)> {
+        let inferred_token = self.inferred_tokens.remove(&connection);
+        let address_token = self
+            .addresses
+            .remove(&connection)
+            .map(|address| address_token_for(&address));
+        let token = inferred_token.or(address_token);
+        let state = self.states.remove(&connection);
+        let was_bound = state
+            .as_ref()
+            .is_some_and(|state| state.bound_handle() == Some(connection));
+        if !was_bound && token.is_none() {
+            return None;
+        }
+        let edges = state.map(|mut state| state.release()).unwrap_or_default();
+        Some((edges, token))
     }
 
     /// LE 连接完成：登记地址；地址在预期集合里才建立权威绑定。
@@ -1293,8 +1349,13 @@ fn run_pipeline(
                         && crate::remote_target::updated_recently(std::time::Duration::from_secs(
                             3,
                         ));
-                    binding.observe_discovery(connection, &expected, expected_fresh);
-                    log_unique_pair_binds(binding.pair_unique_unassigned(&expected));
+                    binding.observe_discovery_with_inference(
+                        connection,
+                        &expected,
+                        expected_fresh,
+                        rc003_inference_allowed(),
+                    );
+                    log_unique_pair_binds(pair_unique_if_allowed(&mut binding, &expected));
                     crate::ble::gatt_note(format!(
                         "three_key_etw bound conn={connection} epoch={}",
                         binding.epoch()
@@ -1316,6 +1377,16 @@ fn run_pipeline(
                             && crate::ble::active_remote_model()
                                 == Some(crate::RemoteModel::Chromecast));
                 if is_cast {
+                    if drop_cast_connection_binding(
+                        &mut binding,
+                        connection,
+                        &engine,
+                        ordinary_requested,
+                        "cast_address",
+                    ) {
+                        let expected = current_expected_addresses();
+                        log_unique_pair_binds(pair_unique_if_allowed(&mut binding, &expected));
+                    }
                     let token = crate::remote_target::address_token(
                         crate::bthport_etw::address_u64(&address),
                     );
@@ -1343,7 +1414,7 @@ fn run_pipeline(
                     }
                 } else {
                     binding.observe_connection_complete(connection, &address, &expected);
-                    log_unique_pair_binds(binding.pair_unique_unassigned(&expected));
+                    log_unique_pair_binds(pair_unique_if_allowed(&mut binding, &expected));
                 }
             }
             Ok(PipelineEvent::Frame(EtwFrame::KeyReport {
@@ -1457,6 +1528,16 @@ fn run_pipeline(
                 // 与 RC003 绑定互不影响；多支 Chromecast 各自绑定）。
                 if cast_discoveries.insert(connection) {
                     crate::ble::gatt_note(format!("cast_keys notice=discovery conn={connection}"));
+                }
+                if drop_cast_connection_binding(
+                    &mut binding,
+                    connection,
+                    &engine,
+                    ordinary_requested,
+                    "cast_discovery",
+                ) {
+                    let expected = current_expected_addresses();
+                    log_unique_pair_binds(pair_unique_if_allowed(&mut binding, &expected));
                 }
                 let known_address_token = cast_connections.get(&connection).map(|address| {
                     crate::remote_target::address_token(crate::bthport_etw::address_u64(address))
@@ -1572,6 +1653,16 @@ fn run_pipeline(
                 });
                 if known_non_cast {
                     continue;
+                }
+                if drop_cast_connection_binding(
+                    &mut binding,
+                    connection,
+                    &engine,
+                    ordinary_requested,
+                    "cast_notification",
+                ) {
+                    let expected = current_expected_addresses();
+                    log_unique_pair_binds(pair_unique_if_allowed(&mut binding, &expected));
                 }
                 // 先保留连接状态；token 在解码出边沿后结合 Raw Input/负载/硬件型号解析。
                 let _ = cast_states.entry(connection).or_default();
@@ -1864,7 +1955,7 @@ fn run_pipeline(
                 // 切换遥控器时连接完成早于地址发布：按预期地址与观察到的
                 // 连接表对齐绑定（不依赖 discovery，避开采集器过滤窗口）。
                 let expected = current_expected_addresses();
-                log_unique_pair_binds(binding.pair_unique_unassigned(&expected));
+                log_unique_pair_binds(pair_unique_if_allowed(&mut binding, &expected));
                 for (device, edges) in binding.reconcile(&expected) {
                     send_edges(
                         &edges,
@@ -2232,6 +2323,38 @@ fn send_release_edges(
         };
         let _ = engine.send(message);
     }
+}
+
+fn drop_cast_connection_binding(
+    binding: &mut BindingSet,
+    connection: u16,
+    engine: &mpsc::Sender<EngineMessage>,
+    ordinary_requested: bool,
+    reason: &'static str,
+) -> bool {
+    let Some((edges, token)) = binding.forget_cast_connection(connection) else {
+        return false;
+    };
+    crate::ble::gatt_note(format!(
+        "three_key_etw action=unbind conn={connection} reason={reason} token_present={}",
+        token.is_some()
+    ));
+    if !edges.is_empty() {
+        send_release_edges(&edges, engine, ordinary_requested, token.as_deref());
+    }
+    match token.as_deref() {
+        Some(device) => {
+            let _ = engine.send(EngineMessage::ReleaseSourceFrom {
+                source: InputSource::Etw,
+                device: device.to_owned(),
+            });
+        }
+        None if !edges.is_empty() => {
+            let _ = engine.send(EngineMessage::ReleaseSource(InputSource::Etw));
+        }
+        None => {}
+    }
+    true
 }
 
 fn handle_untrusted(
@@ -2967,6 +3090,27 @@ mod tests {
         }
         drop(events_tx);
         pipeline.join().expect("pipeline thread");
+    }
+
+    #[test]
+    fn chromecast_discovery_does_not_steal_xiaomi_token_when_inference_disabled() {
+        let xiaomi = address_bytes_from_u64(0x00C0_5D39_C2D9_DBu64);
+        let expected = [xiaomi];
+        let mut set = BindingSet::default();
+        // 共存的 Chromecast 连接发出 mentions_rc003 的 ATT 发现帧：不得盲推小米 token。
+        set.observe_discovery_with_inference(0x0200, &expected, true, false);
+        assert!(set.token_for(0x0200).is_none());
+        // CastDiscovery 到达后释放该连接此前占用的 RC003 状态/token。
+        assert!(set.forget_cast_connection(0x0200).is_some());
+        assert!(!set.is_bound(0x0200));
+        // 真正的小米连接先绑定句柄但无 token；归因探测/原始 token 才能精确绑定。
+        set.observe_discovery_with_inference(0x0300, &expected, true, false);
+        assert!(set.token_for(0x0300).is_none());
+        assert!(set.bind_probed_address(0x0300, 0x00C0_5D39_C2D9_DB, &expected));
+        assert_eq!(set.token_for(0x0300).as_deref(), Some("c05d39c2d9db"));
+        // 已证明是 Chromecast 的连接不影响小米权威绑定。
+        assert!(set.forget_cast_connection(0x0200).is_none());
+        assert_eq!(set.token_for(0x0300).as_deref(), Some("c05d39c2d9db"));
     }
 
     #[test]
