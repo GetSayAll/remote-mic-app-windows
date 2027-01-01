@@ -1467,69 +1467,65 @@ fn run_pipeline(
                 let duplicated = previous_token.as_deref().is_some_and(|token| {
                     cast_token_claimed_by_other(&cast_states, connection, token)
                 });
-                if let Some(token) = known_address_token {
-                    if previous_token.as_deref() != Some(token.as_str()) || duplicated {
-                        let displaced = claim_cast_token(&mut cast_states, connection, &token);
-                        crate::ble::gatt_note(format!(
-                            "cast_keys action=bind conn={connection} source=address"
-                        ));
-                        release_displaced_cast_tokens(&displaced, connection, &token, &engine);
-                    }
-                } else if previous_token.is_none() || duplicated {
-                    let mut resolved: Option<(String, &'static str)> = None;
-                    let in_flight = crate::ble::sole_active_cast_gatt_discovery()
-                        .map(|address| (address, "gatt_discovery"))
-                        .or_else(|| {
-                            crate::ble::sole_recent_cast_connect(
-                                crate::ble::RECENT_CAST_GATT_WINDOW,
-                            )
-                            .map(|address| (address, "gatt_connect"))
-                        });
-                    if let Some((address, source)) = in_flight {
-                        let token = crate::remote_target::address_token(address);
-                        if !cast_token_claimed_by_other(&cast_states, connection, &token)
-                            && !cast_address_token_in_use_by_other(
-                                &cast_connections,
-                                connection,
-                                &token,
-                            )
-                        {
-                            resolved = Some((token, source));
-                        }
-                    }
-                    if resolved.is_none() {
-                        if let Some(token) =
-                            resolve_cast_token(&cast_states, connection, None, None)
-                        {
-                            resolved = Some((token, "discovery"));
-                        }
-                    }
-                    match resolved {
-                        Some((token, source)) => {
+                let mut handled_by_probe = false;
+                if let Some(probe_address) = crate::ble::cast_attribution_probe_address() {
+                    let token = crate::remote_target::address_token(probe_address);
+                    if !cast_address_token_in_use_by_other(&cast_connections, connection, &token) {
+                        let unchanged =
+                            previous_token.as_deref() == Some(token.as_str()) && !duplicated;
+                        if !unchanged {
                             let displaced = claim_cast_token(&mut cast_states, connection, &token);
                             crate::ble::gatt_note(format!(
-                                "cast_keys action=bind conn={connection} source={source}"
+                                "cast_keys action=bind conn={connection} source=gatt_probe"
                             ));
                             release_displaced_cast_tokens(&displaced, connection, &token, &engine);
                         }
-                        None => {
-                            if duplicated {
-                                if let Some(token) = previous_token.as_deref() {
-                                    if let Some(state) = cast_states.get_mut(&connection) {
-                                        state.token = None;
-                                    }
-                                    let _ = engine.send(EngineMessage::ReleaseSourceFrom {
-                                        source: InputSource::Etw,
-                                        device: token.to_owned(),
-                                    });
-                                    crate::ble::gatt_note(format!(
-                                        "cast_keys action=unbind conn={connection} reason=duplicate_token"
-                                    ));
-                                }
-                            }
+                        crate::ble::clear_cast_attribution_probe(probe_address);
+                        handled_by_probe = true;
+                    }
+                }
+                if !handled_by_probe {
+                    if let Some(token) = known_address_token {
+                        if previous_token.as_deref() != Some(token.as_str()) || duplicated {
+                            let displaced = claim_cast_token(&mut cast_states, connection, &token);
                             crate::ble::gatt_note(format!(
-                                "cast_keys notice=awaiting_token conn={connection} source=discovery"
+                                "cast_keys action=bind conn={connection} source=address"
                             ));
+                            release_displaced_cast_tokens(&displaced, connection, &token, &engine);
+                        }
+                    } else if previous_token.is_none() || duplicated {
+                        let resolved = resolve_cast_token(&cast_states, connection, None, None)
+                            .map(|token| (token, "discovery"));
+                        match resolved {
+                            Some((token, source)) => {
+                                let displaced =
+                                    claim_cast_token(&mut cast_states, connection, &token);
+                                crate::ble::gatt_note(format!(
+                                    "cast_keys action=bind conn={connection} source={source}"
+                                ));
+                                release_displaced_cast_tokens(
+                                    &displaced, connection, &token, &engine,
+                                );
+                            }
+                            None => {
+                                if duplicated {
+                                    if let Some(token) = previous_token.as_deref() {
+                                        if let Some(state) = cast_states.get_mut(&connection) {
+                                            state.token = None;
+                                        }
+                                        let _ = engine.send(EngineMessage::ReleaseSourceFrom {
+                                            source: InputSource::Etw,
+                                            device: token.to_owned(),
+                                        });
+                                        crate::ble::gatt_note(format!(
+                                            "cast_keys action=unbind conn={connection} reason=duplicate_token"
+                                        ));
+                                    }
+                                }
+                                crate::ble::gatt_note(format!(
+                                    "cast_keys notice=awaiting_token conn={connection} source=discovery"
+                                ));
+                            }
                         }
                     }
                 }

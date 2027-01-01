@@ -7477,11 +7477,6 @@ impl BleSession {
         // Chromecast 普通键与 RC003 三键（避免共享 ATVV 服务时互相误绑）。
         note_remote_model(address, model);
         note_remote_name(address, &name);
-        if model == RemoteModel::Chromecast {
-            note_recent_cast_gatt_activity(address);
-        }
-        let _cast_discovery_guard =
-            (model == RemoteModel::Chromecast).then(|| CastGattDiscoveryGuard::new(address));
         {
             let mut snapshot = lock(state);
             snapshot.phase = ConnectionPhase::Discovering;
@@ -8160,68 +8155,6 @@ static LIVE_REMOTE_ADDRESSES: Mutex<Vec<LiveRemoteSession>> = Mutex::new(Vec::ne
 /// 未连接时按键落到旧款映射）。
 static REMEMBERED_REMOTE_ADDRESSES: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
-/// 最近一次 Chromecast 应用侧 GATT 连接/服务刷新（地址 + 时间）。
-/// 启动恢复/手动重连时系统 ACL 往往早已被 HOGP 常驻链路建立、收不到
-/// ConnectionComplete；此时该次 GATT 服务发现产生的 CastDiscovery 帧可借这个
-/// 单一近期地址把连接精确归属到对应遥控器（多于一个近期地址则不猜）。
-static RECENT_CAST_GATT_ACTIVITY: Mutex<Vec<(u64, Instant)>> = Mutex::new(Vec::new());
-pub(crate) const RECENT_CAST_GATT_WINDOW: Duration = Duration::from_secs(6);
-
-/// 应用侧当前正在做 GATT 服务发现/无缓存刷新的 Chromecast 地址（RAII 维护）。
-/// 该窗口内产生的 CastDiscovery 帧可精确归属到这台遥控器，即使同时有多台
-/// 其他 Chromecast 刚重连过（不受近期活动列表里旧条目干扰）。
-static ACTIVE_CAST_GATT_DISCOVERY: Mutex<Vec<u64>> = Mutex::new(Vec::new());
-
-struct CastGattDiscoveryGuard {
-    address: u64,
-}
-
-impl CastGattDiscoveryGuard {
-    fn new(address: u64) -> Self {
-        let address = address & 0xFFFF_FFFF_FFFF;
-        if address != 0 {
-            let mut active = ACTIVE_CAST_GATT_DISCOVERY
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            if !active.contains(&address) {
-                active.push(address);
-            }
-        }
-        Self { address }
-    }
-}
-
-impl Drop for CastGattDiscoveryGuard {
-    fn drop(&mut self) {
-        if self.address == 0 {
-            return;
-        }
-        let mut active = ACTIVE_CAST_GATT_DISCOVERY
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        active.retain(|address| *address != self.address);
-    }
-}
-
-fn sole_active_cast_address_from(active: &[u64]) -> Option<u64> {
-    let mut unique = active.to_vec();
-    unique.sort_unstable();
-    unique.dedup();
-    if unique.len() == 1 {
-        unique.first().copied()
-    } else {
-        None
-    }
-}
-
-/// 当前只有一个 Chromecast 正在做 GATT 发现/刷新时返回其地址。
-pub(crate) fn sole_active_cast_gatt_discovery() -> Option<u64> {
-    let active = ACTIVE_CAST_GATT_DISCOVERY
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    sole_active_cast_address_from(&active)
-}
-
 /// 设备地址 → 型号（连接建立早期写入；供 ETW 管线按连接区分 Chromecast/RC003）。
 static KNOWN_REMOTE_MODELS: Mutex<Vec<(u64, RemoteModel)>> = Mutex::new(Vec::new());
 /// 设备地址 → 最近一次读到的蓝牙名（离线卡片/重启恢复时仍能显示系统名）。
@@ -8386,50 +8319,6 @@ pub fn remembered_cast_addresses() -> Vec<u64> {
     addresses.retain(|address| remote_model_for_address(*address) == Some(RemoteModel::Chromecast));
     addresses.sort_unstable();
     addresses
-}
-
-/// 应用侧刚为某台 Chromecast 建链/做服务发现：记录为近期连接候选。
-pub(crate) fn note_recent_cast_gatt_activity(address: u64) {
-    let address = address & 0xFFFF_FFFF_FFFF;
-    if address == 0 {
-        return;
-    }
-    let now = Instant::now();
-    let mut entries = RECENT_CAST_GATT_ACTIVITY
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    entries.retain(|(known, at)| {
-        *known != address && now.saturating_duration_since(*at) <= RECENT_CAST_GATT_WINDOW
-    });
-    entries.push((address, now));
-}
-
-fn sole_recent_cast_address_from(
-    entries: &[(u64, Instant)],
-    now: Instant,
-    window: Duration,
-) -> Option<u64> {
-    let mut fresh: Vec<u64> = entries
-        .iter()
-        .filter(|(_, at)| now.saturating_duration_since(*at) <= window)
-        .map(|(address, _)| *address)
-        .collect();
-    fresh.sort_unstable();
-    fresh.dedup();
-    if fresh.len() == 1 {
-        fresh.first().copied()
-    } else {
-        None
-    }
-}
-
-/// 最近 `window` 内只有一个 Chromecast 刚做过 GATT 连接/刷新时返回其地址。
-/// 多个近期地址无法按时间可靠区分，返回 None（宁可等 Raw Input/payload 证据）。
-pub fn sole_recent_cast_connect(window: Duration) -> Option<u64> {
-    let entries = RECENT_CAST_GATT_ACTIVITY
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    sole_recent_cast_address_from(&entries, Instant::now(), window)
 }
 
 fn set_active_remote_address(address: u64, generation: u64, model: RemoteModel) {
@@ -9122,6 +9011,9 @@ fn buffer_to_vec(buffer: &IBuffer) -> windows::core::Result<Vec<u8>> {
 /// 这样 ETW 观察到的发现响应连接可以唯一对应到本次刷新的目标地址。
 static GATT_REFRESH_LOCK: Mutex<()> = Mutex::new(());
 static GATT_ATTRIBUTION_PROBE: Mutex<Option<GattAttributionProbe>> = Mutex::new(None);
+/// Chromecast 专用归因探测：无缓存刷新串行且等静默窗后再挂标，给重启后
+/// 没有 ConnectionComplete 的 HOGP 常驻连接一个精确的「地址 ↔ 连接句柄」证据。
+static CAST_ATTRIBUTION_PROBE: Mutex<Option<GattAttributionProbe>> = Mutex::new(None);
 /// 上一次无缓存刷新完成时刻：探测挂标前要等它在 ETW 中继里的迟到发现帧落地。
 static GATT_REFRESH_LAST_DONE: Mutex<Option<Instant>> = Mutex::new(None);
 const GATT_ATTRIBUTION_PROBE_LINGER: Duration = Duration::from_millis(900);
@@ -9139,30 +9031,22 @@ struct GattAttributionProbe {
     updated_at: Instant,
 }
 
-/// 当前归因探测目标地址（正在进行，或刚结束仍在等待 ETW 中继送达发现响应）。
-pub(crate) fn attribution_probe_address() -> Option<u64> {
-    let probe = *GATT_ATTRIBUTION_PROBE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+fn probe_address_in(slot: &Mutex<Option<GattAttributionProbe>>) -> Option<u64> {
+    let probe = *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let probe = probe?;
     (probe.active || probe.updated_at.elapsed() <= GATT_ATTRIBUTION_PROBE_WINDOW)
         .then_some(probe.address)
 }
 
-/// 探测已成功绑定连接：立即撤掉标记，避免迟到发现帧串到下一支。
-pub(crate) fn clear_attribution_probe(address: u64) {
-    let mut slot = GATT_ATTRIBUTION_PROBE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+fn clear_probe_in(slot: &Mutex<Option<GattAttributionProbe>>, address: u64) {
+    let mut slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if slot.is_some_and(|probe| probe.address == address) {
         *slot = None;
     }
 }
 
-fn begin_attribution_probe(address: u64) {
-    let mut slot = GATT_ATTRIBUTION_PROBE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+fn begin_probe_in(slot: &Mutex<Option<GattAttributionProbe>>, address: u64) {
+    let mut slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     *slot = Some(GattAttributionProbe {
         address,
         active: true,
@@ -9172,16 +9056,48 @@ fn begin_attribution_probe(address: u64) {
 
 /// 刷新完成：仅在标记仍属于本次探测时转入「等待中继送达」；若发现帧已
 /// 提前绑定并清掉标记，不得重新挂回旧地址。
-fn finish_attribution_probe(address: u64) {
-    let mut slot = GATT_ATTRIBUTION_PROBE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+fn finish_probe_in(slot: &Mutex<Option<GattAttributionProbe>>, address: u64) {
+    let mut slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(probe) = slot.as_mut() {
         if probe.address == address {
             probe.active = false;
             probe.updated_at = Instant::now();
         }
     }
+}
+
+/// 当前归因探测目标地址（正在进行，或刚结束仍在等待 ETW 中继送达发现响应）。
+pub(crate) fn attribution_probe_address() -> Option<u64> {
+    probe_address_in(&GATT_ATTRIBUTION_PROBE)
+}
+
+/// 探测已成功绑定连接：立即撤掉标记，避免迟到发现帧串到下一支。
+pub(crate) fn clear_attribution_probe(address: u64) {
+    clear_probe_in(&GATT_ATTRIBUTION_PROBE, address);
+}
+
+fn begin_attribution_probe(address: u64) {
+    begin_probe_in(&GATT_ATTRIBUTION_PROBE, address);
+}
+
+fn finish_attribution_probe(address: u64) {
+    finish_probe_in(&GATT_ATTRIBUTION_PROBE, address);
+}
+
+pub(crate) fn cast_attribution_probe_address() -> Option<u64> {
+    probe_address_in(&CAST_ATTRIBUTION_PROBE)
+}
+
+pub(crate) fn clear_cast_attribution_probe(address: u64) {
+    clear_probe_in(&CAST_ATTRIBUTION_PROBE, address);
+}
+
+fn begin_cast_attribution_probe(address: u64) {
+    begin_probe_in(&CAST_ATTRIBUTION_PROBE, address);
+}
+
+fn finish_cast_attribution_probe(address: u64) {
+    finish_probe_in(&CAST_ATTRIBUTION_PROBE, address);
 }
 
 fn note_gatt_refresh_done() {
@@ -9241,19 +9157,32 @@ fn log_uncached_service_refresh(outcome: Result<usize, PlatformError>) {
 /// 一次全枚举，实测会产生 Read By Group/Type 的线上响应（spike 轮 6）。
 pub(crate) fn spawn_uncached_service_refresh(address: u64) {
     let is_cast = remote_model_for_address(address) == Some(RemoteModel::Chromecast);
-    if is_cast {
-        note_recent_cast_gatt_activity(address);
-    }
     let _ = thread::Builder::new()
         .name("gatt-refresh".to_owned())
         .spawn(move || {
             let _serial = GATT_REFRESH_LOCK
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let _cast_guard = is_cast.then(|| CastGattDiscoveryGuard::new(address));
+            if !is_cast {
+                let outcome = perform_uncached_service_refresh(address);
+                note_gatt_refresh_done();
+                log_uncached_service_refresh(outcome);
+                return;
+            }
+            // Chromecast：串行刷新前先等上一次刷新的迟到发现帧落地，再挂本次
+            // 地址的探测标记；刷新产生的 CastDiscovery 只能归属到这台遥控器。
+            if let Some(wait) =
+                attribution_probe_settle_wait(last_gatt_refresh_done(), Instant::now())
+            {
+                thread::sleep(wait);
+            }
+            begin_cast_attribution_probe(address);
             let outcome = perform_uncached_service_refresh(address);
             note_gatt_refresh_done();
             log_uncached_service_refresh(outcome);
+            finish_cast_attribution_probe(address);
+            thread::sleep(GATT_ATTRIBUTION_PROBE_LINGER);
+            clear_cast_attribution_probe(address);
         });
 }
 
@@ -11445,70 +11374,24 @@ mod tests {
     }
 
     #[test]
-    fn sole_recent_cast_connect_only_matches_a_single_fresh_address() {
-        let now = Instant::now();
-        let window = RECENT_CAST_GATT_WINDOW;
+    fn cast_attribution_probe_reports_only_its_own_address_and_clears() {
+        let slot: Mutex<Option<GattAttributionProbe>> = Mutex::new(None);
         let new_a3 = 0x2CA7_743E_2477u64;
         let old_a3 = 0x704F_0822_16C3u64;
+        assert_eq!(probe_address_in(&slot), None);
+        begin_probe_in(&slot, new_a3);
+        assert_eq!(probe_address_in(&slot), Some(new_a3));
+        finish_probe_in(&slot, new_a3);
         assert_eq!(
-            sole_recent_cast_address_from(&[(new_a3, now)], now, window),
-            Some(new_a3)
-        );
-        assert_eq!(
-            sole_recent_cast_address_from(
-                &[(new_a3, now), (new_a3, now - Duration::from_millis(100))],
-                now,
-                window
-            ),
+            probe_address_in(&slot),
             Some(new_a3),
-            "同一地址多次记录仍算单一候选"
+            "刷新结束后保留 linger 窗等待中继送达"
         );
-        assert_eq!(
-            sole_recent_cast_address_from(
-                &[(new_a3, now), (old_a3, now - Duration::from_millis(50))],
-                now,
-                window
-            ),
-            None,
-            "两个近期地址无法按时间可靠区分，不猜"
-        );
-        assert_eq!(
-            sole_recent_cast_address_from(
-                &[
-                    (old_a3, now - window - Duration::from_millis(1)),
-                    (new_a3, now)
-                ],
-                now,
-                window
-            ),
-            Some(new_a3),
-            "过期条目不算近期候选"
-        );
-        assert_eq!(
-            sole_recent_cast_address_from(
-                &[(new_a3, now - window - Duration::from_millis(1))],
-                now,
-                window
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn sole_active_cast_discovery_requires_a_single_in_flight_address() {
-        let new_a3 = 0x2CA7_743E_2477u64;
-        let old_a3 = 0x704F_0822_16C3u64;
-        assert_eq!(sole_active_cast_address_from(&[]), None);
-        assert_eq!(sole_active_cast_address_from(&[new_a3]), Some(new_a3));
-        assert_eq!(
-            sole_active_cast_address_from(&[new_a3, new_a3]),
-            Some(new_a3)
-        );
-        assert_eq!(
-            sole_active_cast_address_from(&[new_a3, old_a3]),
-            None,
-            "并发发现无法按帧归属，不猜"
-        );
+        // 别的地址不得清掉当前标记。
+        clear_probe_in(&slot, old_a3);
+        assert_eq!(probe_address_in(&slot), Some(new_a3));
+        clear_probe_in(&slot, new_a3);
+        assert_eq!(probe_address_in(&slot), None);
     }
 
     #[test]
