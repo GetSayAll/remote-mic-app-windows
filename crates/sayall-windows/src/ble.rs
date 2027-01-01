@@ -5066,6 +5066,35 @@ fn read_connection_parameters(device: &BluetoothLEDevice) -> ConnectionParameter
     }
 }
 
+/// 语音开始前重新请求高吞吐连接参数：多遥控器同时在线时，空闲链路会被
+/// Windows/遥控器改成高延迟参数（如 interval=10、latency=79），A3 麦克风
+/// 通知频率会掉到约 7 帧/秒（正常 33 帧/秒），写进虚拟线的音频严重断续，
+/// 外部输入法拿不到连续语音。开流时重新请求一次并持有到下次请求/清理。
+fn request_voice_throughput_params(session: &mut Option<BleSession>, trigger: &'static str) {
+    let Some(active) = session.as_mut() else {
+        return;
+    };
+    let Ok(parameters) = BluetoothLEPreferredConnectionParameters::ThroughputOptimized() else {
+        return;
+    };
+    match active
+        .device
+        .RequestPreferredConnectionParameters(&parameters)
+    {
+        Ok(request) => {
+            active.params_request = Some(request);
+            gatt_note(format!(
+                "conn_params phase=requested mode=throughput_optimized trigger={trigger} connection_generation={}",
+                active.connection_generation
+            ));
+        }
+        Err(error) => gatt_note(format!(
+            "conn_params phase=completed terminal_result=failed trigger={trigger} reason=request_failed hresult=0x{:08X}",
+            error.code().0 as u32
+        )),
+    }
+}
+
 /// 连接参数 A/B 诊断开关（2026-11-30 现场）：
 /// 默认仍请求 `ThroughputOptimized`；设为 `0|false|off|no` 时改为使用
 /// Windows/遥控器默认参数，用来验证 15 ms / 2 s 超时是否加速了这支遥控器掉链。
@@ -5477,6 +5506,7 @@ fn handle_control(
                 });
             match outcome {
                 ChromecastStartOutcome::BeginFirstPress => {
+                    request_voice_throughput_params(session, "cast_voice_start");
                     let mode = session
                         .as_ref()
                         .map(|active| active.chromecast_voice.mode().log_token())
@@ -5513,6 +5543,7 @@ fn handle_control(
                     return;
                 }
                 ChromecastStartOutcome::HostStreamGranted => {
+                    request_voice_throughput_params(session, "cast_host_stream");
                     if let Err(error) = pipeline.switch_stream(stream_id) {
                         lock(state).last_error = Some(error.to_string());
                     } else {

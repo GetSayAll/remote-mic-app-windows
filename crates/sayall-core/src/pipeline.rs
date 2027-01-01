@@ -94,6 +94,9 @@ pub struct AtvvVoicePipeline {
     /// A3 240 字节帧批次：首次原始帧判定为低灵敏度/干净流（FW 26.0）还是
     /// 旧款热麦（33 Hz 嗡声底噪），本流内沿用同一增益补偿。
     a3_quiet_microphone: Option<bool>,
+    /// 本流已处理的 A3 帧数：首帧可能只是上电前的低电平帧，低灵敏度初判要在
+    /// 后续帧继续核对（出现热麦电平立即切回旧款链路，避免 +12 dB 叠成满幅削波）。
+    a3_frames_seen: u64,
     a3_high_pass: HighPassFilter,
     a3_mute_first_frame: bool,
     a3_frame_template: Vec<f64>,
@@ -110,6 +113,7 @@ impl Default for AtvvVoicePipeline {
             pending_sync: None,
             gain_db: 0.0,
             a3_quiet_microphone: None,
+            a3_frames_seen: 0,
             a3_high_pass: HighPassFilter::new(A3_HIGH_PASS_CUTOFF_HZ, A3_SAMPLE_RATE_HZ),
             a3_mute_first_frame: false,
             a3_frame_template: Vec::new(),
@@ -185,6 +189,7 @@ impl AtvvVoicePipeline {
                 self.pending_sync = None;
                 self.decoder.reset(0, 0);
                 self.a3_quiet_microphone = None;
+                self.a3_frames_seen = 0;
                 self.a3_high_pass.reset();
                 self.a3_mute_first_frame = is_a3_frame;
                 self.reset_a3_frame_template(a3_template_len);
@@ -253,10 +258,28 @@ impl AtvvVoicePipeline {
                 dump_a3_raw(&decoded);
                 // 旧款 A3 是热麦（原始底噪约 -20 dBFS，带 33 Hz 嗡声），走首帧静音 +
                 // 高通 + 帧模板；FW 26.0 新批次是低灵敏度干净流（底噪约 -50 dBFS），
-                // 按首帧原始电平区分后补 +12 dB（封顶 24 dB），不做嗡声处理。
-                let quiet = *self
+                // 按原始电平区分后补 +12 dB（封顶 24 dB），不做嗡声处理。
+                let mut quiet = *self
                     .a3_quiet_microphone
                     .get_or_insert_with(|| a3_raw_frame_is_quiet(&decoded));
+                if quiet
+                    && self.a3_frames_seen > 0
+                    && a3_frame_rms(&decoded) >= A3_HOT_RECLASSIFY_RMS_THRESHOLD
+                {
+                    // 首帧低电平但后续帧是热麦：切回旧款链路，并把本帧作为模板预热帧
+                    // 静音输出，避免热麦原始电平乘 24 dB 直接冲到满幅。
+                    self.a3_quiet_microphone = Some(false);
+                    self.a3_mute_first_frame = false;
+                    self.a3_high_pass.reset();
+                    let cleaned = self.a3_high_pass.process(&decoded);
+                    self.reset_a3_frame_template(cleaned.len());
+                    self.a3_frame_template =
+                        cleaned.iter().map(|&sample| f64::from(sample)).collect();
+                    self.a3_frame_template_frames = 1;
+                    samples.resize(samples.len() + frame.len() * 2, 0);
+                    self.a3_frames_seen += 1;
+                    continue;
+                }
                 if quiet {
                     self.a3_mute_first_frame = false;
                     let applied_gain_db = (self.gain_db + 12.0).min(24.0);
@@ -281,6 +304,7 @@ impl AtvvVoicePipeline {
                         samples.extend(process_pcm(&conditioned, self.gain_db));
                     }
                 }
+                self.a3_frames_seen += 1;
             } else {
                 samples.extend(process_pcm(&decoded, self.gain_db));
             }
@@ -317,6 +341,7 @@ impl AtvvVoicePipeline {
         self.pending_sync = None;
         self.decoder.reset(0, 0);
         self.a3_quiet_microphone = None;
+        self.a3_frames_seen = 0;
         self.reset_a3_frame_template(a3_template_len);
         self.session
             .apply(VoiceSessionEvent::StreamSwitched { session_id })?;
@@ -329,6 +354,7 @@ impl AtvvVoicePipeline {
         self.pending_sync = None;
         self.decoder.reset(0, 0);
         self.a3_quiet_microphone = None;
+        self.a3_frames_seen = 0;
         self.a3_high_pass.reset();
         self.a3_mute_first_frame = false;
         self.reset_a3_frame_template(0);
@@ -376,13 +402,16 @@ impl AtvvVoicePipeline {
     }
 }
 
-/// 原始 A3 帧电平阈值：旧款热麦首帧 rms 约 4000–7700（33 Hz 嗡声底噪），
-/// FW 26.0 低灵敏度新批次首帧 rms 约 260（语音帧约 2800）。取中间值 1500。
-const A3_QUIET_MICROPHONE_RMS_THRESHOLD: f64 = 1500.0;
+/// 原始 A3 帧电平阈值：旧款热麦帧带 33 Hz 嗡声（典型 rms 3600–7900），
+/// FW 26.0 低灵敏度新批次首帧 rms 约 260、语音帧通常 <1500。取中间值 2000。
+const A3_QUIET_MICROPHONE_RMS_THRESHOLD: f64 = 2000.0;
+/// 已初判低灵敏度的流里出现热麦电平（rms ≥3000）即改判旧款热麦：部分旧款
+/// 按住流的首帧只是低电平预热帧，单看首帧会误判并叠加 +12 dB 导致满幅削波。
+const A3_HOT_RECLASSIFY_RMS_THRESHOLD: f64 = 3000.0;
 
-fn a3_raw_frame_is_quiet(frame: &[i16]) -> bool {
+fn a3_frame_rms(frame: &[i16]) -> f64 {
     if frame.is_empty() {
-        return false;
+        return 0.0;
     }
     let energy: f64 = frame
         .iter()
@@ -391,7 +420,11 @@ fn a3_raw_frame_is_quiet(frame: &[i16]) -> bool {
             value * value
         })
         .sum();
-    (energy / frame.len() as f64).sqrt() < A3_QUIET_MICROPHONE_RMS_THRESHOLD
+    (energy / frame.len() as f64).sqrt()
+}
+
+fn a3_raw_frame_is_quiet(frame: &[i16]) -> bool {
+    a3_frame_rms(frame) < A3_QUIET_MICROPHONE_RMS_THRESHOLD
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -666,6 +699,56 @@ mod tests {
             outputs[1],
             process_pcm(&filter.process(&raw_hot_second), 12.0),
             "旧款热麦保持用户增益不变"
+        );
+    }
+
+    /// 旧款 A3 按住流的首帧可能只是低电平预热帧：不能仅凭首帧把整条流判成
+    /// FW 26.0 低灵敏度批次（+12 dB 叠加到热麦会满幅削波），后续帧出现热麦
+    /// 电平时应切回旧款链路。
+    #[test]
+    fn a3_low_first_frame_then_hot_frames_switches_to_hot_chain_without_clipping() {
+        let mut pipeline = AtvvVoicePipeline::default();
+        let caps = [0x0B, 0x01, 0x00, 0x02, 0x03, 0x00, 0xF0];
+        pipeline.handle_control(&caps).unwrap();
+        pipeline.handle_control(&[0x04, 0x03, 0x02, 0x01]).unwrap();
+        pipeline.set_gain_db(12.0);
+        let low = [0x10, 0x00].repeat(120);
+        let hot = [0x11, 0x7F, 0x80, 0xFF].repeat(60);
+        let mut outputs = Vec::new();
+        for frame in [&low, &hot, &hot, &hot, &hot, &hot] {
+            let PipelineOutput::Samples { samples, .. } = pipeline.handle_audio(frame).unwrap()
+            else {
+                panic!("expected samples");
+            };
+            outputs.push(samples);
+        }
+        assert!(
+            outputs[0].iter().any(|sample| *sample != 0),
+            "低首帧走干净路径"
+        );
+        assert!(
+            outputs[1].iter().all(|sample| *sample == 0),
+            "改判热麦的帧作为模板预热帧静音"
+        );
+        let peaks: Vec<i32> = outputs[2..]
+            .iter()
+            .map(|frame| {
+                frame
+                    .iter()
+                    .map(|sample| i32::from(*sample).abs())
+                    .max()
+                    .unwrap_or(0)
+            })
+            .collect();
+        let clipped: usize = outputs[2..]
+            .iter()
+            .flatten()
+            .filter(|sample| i32::from(**sample).abs() >= 32767)
+            .count();
+        let total: usize = outputs[2..].iter().map(Vec::len).sum();
+        assert!(
+            clipped * 20 < total,
+            "切回热麦链路后不得持续满幅削波：peaks={peaks:?} clipped={clipped}/{total}"
         );
     }
 
