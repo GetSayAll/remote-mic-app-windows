@@ -13,9 +13,13 @@ use windows::Win32::System::Pipes::{
     ConnectNamedPipe, DisconnectNamedPipe, GetNamedPipeClientProcessId, PeekNamedPipe,
 };
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
+    VK_MENU,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowThreadProcessId, PeekMessageW, SetForegroundWindow,
-    SwitchToThisWindow, MSG, PM_NOREMOVE,
+    BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, PeekMessageW,
+    SetForegroundWindow, SwitchToThisWindow, MSG, PM_NOREMOVE,
 };
 
 pub const PIPE_NAME: &str = r"\\.\pipe\SayAll.ForegroundRelay.v1";
@@ -90,6 +94,27 @@ fn request_foreground_on(name: &str, hwnd: isize) -> Result<(), &'static str> {
     }
 }
 
+fn tap_alt_unlock() {
+    let key = |flags: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VK_MENU,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    unsafe {
+        SendInput(
+            &[key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)],
+            std::mem::size_of::<INPUT>() as i32,
+        );
+    }
+}
+
 /// 采集器侧（SYSTEM 用户会话）：启动置前服务线程。`verify_client` 必须校验
 /// 连接方进程（路径 + SHA-256），不信任管道内的任何自报身份。
 pub fn spawn_host(verify_client: impl Fn(u32) -> bool + Send + 'static) -> bool {
@@ -147,7 +172,12 @@ fn spawn_host_on(name: &'static str, verify_client: impl Fn(u32) -> bool + Send 
                                 AttachThreadInput(foreground_thread, current_thread, true)
                             }
                             .as_bool();
+                        tap_alt_unlock();
                         let mut set_ok = unsafe { SetForegroundWindow(target) }.as_bool();
+                        if !set_ok {
+                            let _ = unsafe { BringWindowToTop(target) };
+                            set_ok = unsafe { SetForegroundWindow(target) }.as_bool();
+                        }
                         let mut ok = set_ok;
                         if attached {
                             let _ = unsafe {

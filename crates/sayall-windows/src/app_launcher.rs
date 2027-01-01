@@ -1861,9 +1861,58 @@ fn tray_restore_with_double_click(
         return (result, None);
     }
 
-    // 未知或已知单击优先：先单击，且必须等满预算。单击成功立即返回（不会变慢）；
-    // 只有确实等不到窗口才补双击。Unknown 的完整等待就是防止误发双击的安全边界。
-    let tray = crate::tray_icons::invoke_tray_icon(names, exe_names);
+    // 未知或已知单击优先：先单击，且必须等满预算。UIA Invoke 可能在窗口已经
+    // 显示后仍同步阻塞近 2 秒（Qt 托盘回调），因此把 Invoke 放到后台线程，
+    // 同时轮询窗口可见性，窗口出现即返回，不再等 Invoke 返回。
+    let (invoke_tx, invoke_rx) = std::sync::mpsc::channel();
+    let names_owned: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+    let exes_owned: Vec<String> = exe_names.iter().map(|name| (*name).to_owned()).collect();
+    let _ = std::thread::Builder::new()
+        .name("tray-invoke".to_owned())
+        .spawn(move || {
+            let name_refs: Vec<&str> = names_owned.iter().map(String::as_str).collect();
+            let exe_refs: Vec<&str> = exes_owned.iter().map(String::as_str).collect();
+            let _ = invoke_tx.send(crate::tray_icons::invoke_tray_icon(&name_refs, &exe_refs));
+        });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(700);
+    let mut tray_result: Option<crate::tray_icons::TrayInvokeResult> = None;
+    let mut restored: Option<isize> = None;
+    loop {
+        if let Some(hwnd) = tray_restored_candidate(known_hidden, hidden_max_area, exe_names) {
+            restored = Some(hwnd);
+            break;
+        }
+        if tray_result.is_none() {
+            if let Ok(outcome) = invoke_rx.try_recv() {
+                tray_result = Some(outcome);
+                break;
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let tray = match tray_result {
+        Some(outcome) => outcome,
+        None if restored.is_some() => crate::tray_icons::TrayInvokeResult {
+            submitted: true,
+            method: "invoke_pattern_async",
+            matched: true,
+        },
+        None => match invoke_rx.recv_timeout(std::time::Duration::from_millis(2500)) {
+            Ok(outcome) => outcome,
+            Err(_) => crate::tray_icons::TrayInvokeResult {
+                submitted: false,
+                method: "invoke_timeout",
+                matched: false,
+            },
+        },
+    };
+    if let Some(hwnd) = restored {
+        remember_tray_gesture(exe_names, TrayGesturePreference::Single);
+        return (tray, Some(hwnd));
+    }
     if tray.submitted {
         if let Some(hwnd) = tray_restored_window(
             known_hidden,
@@ -1925,6 +1974,35 @@ fn visible_area_matches_hidden(visible_max_area: i64, hidden_max_area: i64) -> b
 /// 只盯旧句柄会把已经成功的唤回误判为失败。面积门槛避免把登录/提示小窗
 /// （微信 114k vs 主窗口 942k）当成成功。
 #[cfg(windows)]
+fn tray_restored_candidate(
+    known_hidden: Option<isize>,
+    hidden_max_area: i64,
+    exe_names: &[&str],
+) -> Option<isize> {
+    if let Some(hwnd) = known_hidden {
+        let window = windows::Win32::Foundation::HWND(hwnd as *mut core::ffi::c_void);
+        if unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(window) }.as_bool() {
+            return Some(hwnd);
+        }
+    }
+    let visibility = window_visibility(WindowSelector::ExecutableNames(exe_names));
+    let restored = visibility.largest_visible.filter(|_| {
+        known_hidden.is_none()
+            || visible_area_matches_hidden(visibility.visible_max_area, hidden_max_area)
+    });
+    if let Some(hwnd) = restored {
+        if known_hidden.is_some() {
+            crate::ble::gatt_note(format!(
+                "app_launcher action=tray_restore_area_fallback visible_max_area={} hidden_max_area={}",
+                visibility.visible_max_area, hidden_max_area
+            ));
+        }
+        return Some(hwnd);
+    }
+    None
+}
+
+#[cfg(windows)]
 fn tray_restored_window(
     known_hidden: Option<isize>,
     hidden_max_area: i64,
@@ -1934,25 +2012,7 @@ fn tray_restored_window(
     // 已知句柄和面积兜底放在同一个轮询里：QQ 主窗口被 cloak 换了句柄时，
     // 不必先等满已知句柄的预算；DimAgent 单击无效果时也能更早进入双击补试。
     for attempt in 0..=checks {
-        if let Some(hwnd) = known_hidden {
-            let window = windows::Win32::Foundation::HWND(hwnd as *mut core::ffi::c_void);
-            if unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(window) }.as_bool()
-            {
-                return Some(hwnd);
-            }
-        }
-        let visibility = window_visibility(WindowSelector::ExecutableNames(exe_names));
-        let restored = visibility.largest_visible.filter(|_| {
-            known_hidden.is_none()
-                || visible_area_matches_hidden(visibility.visible_max_area, hidden_max_area)
-        });
-        if let Some(hwnd) = restored {
-            if known_hidden.is_some() {
-                crate::ble::gatt_note(format!(
-                    "app_launcher action=tray_restore_area_fallback visible_max_area={} hidden_max_area={}",
-                    visibility.visible_max_area, hidden_max_area
-                ));
-            }
+        if let Some(hwnd) = tray_restored_candidate(known_hidden, hidden_max_area, exe_names) {
             return Some(hwnd);
         }
         if attempt < checks {
