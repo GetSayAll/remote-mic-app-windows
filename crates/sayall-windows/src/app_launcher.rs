@@ -2078,6 +2078,134 @@ fn activate_known_window_with_retry(hwnd: isize) -> bool {
     unsafe { win_impl::activate_known_window(hwnd) }
 }
 
+/// 高完整性前台窗口（例如以管理员/System 运行的 IDE）会拒绝较低完整性进程的
+/// AttachThreadInput/SetForegroundWindow。此时改走「临时全局热键」：
+/// 1) 本线程创建隐藏窗口并注册 Ctrl+Shift+Alt+F12 等冷门组合；
+/// 2) 由 SYSTEM 服务虚拟键盘敲一次该组合（不受 UIPI 限制）；
+/// 3) WM_HOTKEY 投递到本进程后，系统授予前台切换权限，同一线程立即
+///    SetForegroundWindow 目标窗口。
+#[cfg(windows)]
+fn activate_window_via_hotkey(hwnd: isize) -> bool {
+    activate_window_via_hotkey_with(hwnd, |chord| {
+        crate::service_inject::tap_chord_with_hold(chord, 60)
+    })
+}
+
+#[cfg(windows)]
+fn activate_window_via_hotkey_with(
+    hwnd: isize,
+    inject: impl FnOnce(&crate::send_input::KeyChord) -> Result<(), &'static str>,
+) -> bool {
+    use windows::core::w;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_SHIFT, VK_F10, VK_F11, VK_F12,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, GetForegroundWindow, PeekMessageW, SetForegroundWindow,
+        MSG, PM_REMOVE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_HOTKEY,
+    };
+
+    use crate::send_input::KeyCode;
+
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    const HOTKEY_ID: i32 = 0x5341;
+    let started = std::time::Instant::now();
+    let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !crate::service_inject::available() {
+        crate::ble::gatt_note(
+            "app_launcher action=foreground_hotkey terminal_result=skipped reason=service_unavailable"
+                .to_owned(),
+        );
+        return false;
+    }
+    let hidden = match unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            w!("SayAllForegroundHotkey"),
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            None,
+            None,
+        )
+    } {
+        Ok(hidden) => hidden,
+        Err(error) => {
+            crate::ble::gatt_note(format!(
+                "app_launcher action=foreground_hotkey terminal_result=failed reason=window_create detail={error}"
+            ));
+            return false;
+        }
+    };
+    let modifiers = MOD_ALT | MOD_CONTROL | MOD_SHIFT;
+    let mut registered = None;
+    for (vk, code) in [
+        (VK_F12, KeyCode::F12),
+        (VK_F11, KeyCode::F11),
+        (VK_F10, KeyCode::F10),
+    ] {
+        if unsafe { RegisterHotKey(Some(hidden), HOTKEY_ID, modifiers, u32::from(vk.0)) }.is_ok() {
+            registered = Some(code);
+            break;
+        }
+    }
+    let Some(code) = registered else {
+        let _ = unsafe { DestroyWindow(hidden) };
+        crate::ble::gatt_note(
+            "app_launcher action=foreground_hotkey terminal_result=failed reason=register_hotkey"
+                .to_owned(),
+        );
+        return false;
+    };
+    let chord = crate::send_input::KeyChord {
+        keys: vec![KeyCode::Control, KeyCode::Shift, KeyCode::Alt, code],
+    };
+    let injected = inject(&chord);
+    let mut triggered = false;
+    if injected.is_ok() {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(900);
+        while std::time::Instant::now() < deadline {
+            let mut message = MSG::default();
+            while unsafe { PeekMessageW(&mut message, Some(hidden), 0, 0, PM_REMOVE).as_bool() } {
+                if message.message == WM_HOTKEY && message.wParam.0 as i32 == HOTKEY_ID {
+                    triggered = true;
+                }
+            }
+            if triggered {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    let mut activated = false;
+    if triggered {
+        let target = HWND(hwnd as *mut core::ffi::c_void);
+        let _ = unsafe { SetForegroundWindow(target) };
+        for _ in 0..6 {
+            if unsafe { GetForegroundWindow() } == target {
+                activated = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    }
+    let _ = unsafe { UnregisterHotKey(Some(hidden), HOTKEY_ID) };
+    let _ = unsafe { DestroyWindow(hidden) };
+    crate::ble::gatt_note(format!(
+        "app_launcher action=foreground_hotkey injected={} triggered={triggered} terminal_result={} elapsed_ms={}",
+        injected.is_ok(),
+        if activated { "passed" } else { "failed" },
+        started.elapsed().as_millis(),
+    ));
+    activated
+}
+
 /// 已知窗口的有界置前重试：窗口已出现但首次被 Windows 拒绝时，持续尝试到
 /// 预算耗尽（登录小窗/刚启动窗口常在第 1 秒后才接受前台）。
 #[cfg(windows)]
@@ -3402,8 +3530,13 @@ mod win_impl {
         if verified_by_recheck {
             outcome.activated = true;
         }
+        let mut hotkey_assist = false;
+        if !outcome.activated && super::activate_window_via_hotkey(hwnd.0 as isize) {
+            outcome.activated = true;
+            hotkey_assist = true;
+        }
         crate::ble::gatt_note(format!(
-            "app_launcher action=show_and_force_foreground terminal_result={} target_result={} class={} self_window={self_window} target_topmost={} visible_before={visible_before} took_show_path={took_show_path} attempt_count={} alt_unlock_submitted={} set_foreground_ok={} verified_by_recheck={verified_by_recheck}",
+            "app_launcher action=show_and_force_foreground terminal_result={} target_result={} class={} self_window={self_window} target_topmost={} visible_before={visible_before} took_show_path={took_show_path} attempt_count={} alt_unlock_submitted={} set_foreground_ok={} verified_by_recheck={verified_by_recheck} hotkey_assist={hotkey_assist}",
             if outcome.activated { "passed" } else { "failed" },
             if outcome.activated { "foreground_observed" } else { "foreground_denied" },
             window_class_name(hwnd),

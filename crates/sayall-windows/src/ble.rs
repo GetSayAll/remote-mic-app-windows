@@ -7633,6 +7633,15 @@ impl BleSession {
                 Some(model) => {
                     connected.model = model;
                     lock(state).remote_model = model;
+                    // 连接建立时（finish）先按广播短名登记了 Unknown，型号补齐后必须
+                    // 同步到在线会话表，否则 active_remote_model() 仍为 Unknown，
+                    // D2 改绑会误判“活动设备不是 RC003”而永久 fail-open（原生键泄漏）。
+                    note_remote_model(connected.address, model);
+                    set_active_remote_address(
+                        connected.address,
+                        connected.connection_generation,
+                        model,
+                    );
                     gatt_note(format!(
                         "ble_model phase=completed terminal_result=passed source=gatt_2a24 model={model:?} connection_generation={connection_generation}"
                     ));
@@ -7690,6 +7699,8 @@ impl BleSession {
                 Some(model) => {
                     self.model = model;
                     lock(state).remote_model = model;
+                    note_remote_model(self.address, model);
+                    set_active_remote_address(self.address, self.connection_generation, model);
                     gatt_note(format!(
                         "ble_model phase=completed terminal_result=passed source=gatt_2a24 model={model:?} connection_generation={generation}"
                     ));
