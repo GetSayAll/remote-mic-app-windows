@@ -6824,7 +6824,12 @@ fn release_voice_hold_hotkey(
     send_input: &SendInputRuntime,
     held_hotkey: &mut Option<HeldVoiceHotkey>,
 ) {
-    crate::key_suppressor::set_session_active(false);
+    // F5 抑制器是全局开关：非语音 owner 设备（例如离线重连中的 RC001）
+    // 的失效清理不得关闭正在使用 RC003 语音那一支的抑制器，否则语音期间
+    // 原生 F5 会泄漏到前台。释放本设备的 held_hotkey 仍是逐 link 局部状态。
+    if voice_owned_here() {
+        crate::key_suppressor::set_session_active(false);
+    }
     if let Some(HeldVoiceHotkey { chord, cancel_key }) = held_hotkey.take() {
         // 功能点日志：释放结果（与 chord_press 成对，粘键排查的另一半）。
         let result = send_input.release(&chord);
