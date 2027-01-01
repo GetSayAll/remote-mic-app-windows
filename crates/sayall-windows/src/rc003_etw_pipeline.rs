@@ -750,6 +750,15 @@ fn resolve_cast_token(
     resolve_cast_token_from(&candidates, &assigned, payload_hint, raw_token)
 }
 
+fn cast_token_is_online(token: &str) -> bool {
+    crate::ble::live_remote_sessions()
+        .into_iter()
+        .any(|(address, model)| {
+            model == crate::RemoteModel::Chromecast
+                && crate::remote_target::address_token(address) == token
+        })
+}
+
 fn cast_token_claimed_by_other(
     cast_states: &BTreeMap<u16, CastConnection>,
     connection: u16,
@@ -1221,11 +1230,21 @@ fn run_pipeline(
     let mut cast_discoveries: BTreeSet<u16> = BTreeSet::new();
     // 连接句柄 → 对端地址（所有连接；用于判定该连接是否 Chromecast）。
     let mut cast_connections: BTreeMap<u16, [u8; 6]> = BTreeMap::new();
-    let notify_cast_activity = |connection: u16, cast_connections: &BTreeMap<u16, [u8; 6]>| {
+    let notify_cast_activity = |connection: u16,
+                                cast_connections: &BTreeMap<u16, [u8; 6]>,
+                                resolved_token: Option<&str>| {
+        // 已归属在线遥控器的按键不需要唤醒任何链路；未归属或归属到离线设备
+        // 才说明可能是休眠的那支在按键，避免按旧款时反复叫醒休眠的新款。
+        if let Some(token) = resolved_token {
+            if cast_token_is_online(token) {
+                return;
+            }
+        }
         if let Some(callback) = on_cast_activity.as_ref() {
             let address = cast_connections
                 .get(&connection)
-                .map(crate::bthport_etw::address_u64);
+                .map(crate::bthport_etw::address_u64)
+                .or_else(|| resolved_token.and_then(|token| u64::from_str_radix(token, 16).ok()));
             callback(address);
         }
     };
@@ -1436,8 +1455,6 @@ fn run_pipeline(
             Ok(PipelineEvent::Frame(EtwFrame::CastDiscovery { connection })) => {
                 // Google 键服务发现本身就是 Chromecast 证据（按连接归属，
                 // 与 RC003 绑定互不影响；多支 Chromecast 各自绑定）。
-                // 同时通知 BLE 侧：暂停中的 Chromecast 链路可被这次真实活动唤醒。
-                notify_cast_activity(connection, &cast_connections);
                 if cast_discoveries.insert(connection) {
                     crate::ble::gatt_note(format!("cast_keys notice=discovery conn={connection}"));
                 }
@@ -1516,6 +1533,10 @@ fn run_pipeline(
                         }
                     }
                 }
+                let wake_token = cast_states
+                    .get(&connection)
+                    .and_then(|state| state.token.clone());
+                notify_cast_activity(connection, &cast_connections, wake_token.as_deref());
             }
             Ok(PipelineEvent::Frame(EtwFrame::CastNotification {
                 connection,
@@ -1556,9 +1577,6 @@ fn run_pipeline(
                 if known_non_cast {
                     continue;
                 }
-                // 按键报告证明遥控器正在活动：暂停中的 Chromecast 链路立即恢复
-                // （A3 FW 26.0 没有 Raw Input/HID arrival，不能等不到唤醒）。
-                notify_cast_activity(connection, &cast_connections);
                 // 先保留连接状态；token 在解码出边沿后结合 Raw Input/负载/硬件型号解析。
                 let _ = cast_states.entry(connection).or_default();
                 if truncated {
@@ -1669,6 +1687,9 @@ fn run_pipeline(
                     });
                     (token, source)
                 };
+                // 按键报告证明遥控器正在活动：若归属到离线/未知设备，立即唤醒对应
+                // 暂停链路（A3 FW 26.0 没有 Raw Input/HID arrival，预算耗尽后只能靠它）。
+                notify_cast_activity(connection, &cast_connections, resolved_token.as_deref());
                 if let Some(token) = resolved_token {
                     let unchanged =
                         previous_token.as_deref() == Some(token.as_str()) && !duplicated;
