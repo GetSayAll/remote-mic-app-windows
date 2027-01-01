@@ -22,6 +22,10 @@ pub const PIPE_NAME: &str = r"\\.\pipe\SayAll.ForegroundRelay.v1";
 const FRAME_REQUEST: u8 = b'F';
 const ACK_OK: u8 = b'K';
 const ACK_ERR: u8 = b'E';
+const ACK_NO_FOREGROUND: u8 = b'0';
+const ACK_ATTACH_FAILED: u8 = b'A';
+const ACK_SETFG_REJECTED: u8 = b'C';
+const ACK_MISMATCH: u8 = b'D';
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(350);
 const ACK_TIMEOUT: Duration = Duration::from_millis(450);
 
@@ -70,10 +74,13 @@ fn request_foreground_on(name: &str, hwnd: isize) -> Result<(), &'static str> {
             if reader.read(&mut byte).ok() != Some(1) {
                 return Err("ack_read_failed");
             }
-            return if byte[0] == ACK_OK {
-                Ok(())
-            } else {
-                Err("foreground_denied")
+            return match byte[0] {
+                ACK_OK => Ok(()),
+                ACK_NO_FOREGROUND => Err("host_no_foreground"),
+                ACK_ATTACH_FAILED => Err("attach_failed"),
+                ACK_SETFG_REJECTED => Err("setfg_rejected"),
+                ACK_MISMATCH => Err("fg_mismatch"),
+                _ => Err("foreground_denied"),
             };
         }
         if Instant::now() >= deadline {
@@ -140,13 +147,14 @@ fn spawn_host_on(name: &'static str, verify_client: impl Fn(u32) -> bool + Send 
                                 AttachThreadInput(foreground_thread, current_thread, true)
                             }
                             .as_bool();
-                        let mut ok = unsafe { SetForegroundWindow(target) }.as_bool();
+                        let mut set_ok = unsafe { SetForegroundWindow(target) }.as_bool();
+                        let mut ok = set_ok;
                         if attached {
                             let _ = unsafe {
                                 AttachThreadInput(foreground_thread, current_thread, false)
                             };
                         }
-                        if !ok {
+                        if !set_ok {
                             unsafe { SwitchToThisWindow(target, true) };
                         }
                         for _ in 0..8 {
@@ -156,7 +164,17 @@ fn spawn_host_on(name: &'static str, verify_client: impl Fn(u32) -> bool + Send 
                             }
                             thread::sleep(Duration::from_millis(20));
                         }
-                        let ack = [if ok { ACK_OK } else { ACK_ERR }];
+                        let ack = [if ok {
+                            ACK_OK
+                        } else if foreground.0.is_null() {
+                            ACK_NO_FOREGROUND
+                        } else if !attached {
+                            ACK_ATTACH_FAILED
+                        } else if !set_ok {
+                            ACK_SETFG_REJECTED
+                        } else {
+                            ACK_MISMATCH
+                        }];
                         let mut writer = &pipe;
                         let _ = writer.write_all(&ack);
                         let _ = unsafe {
