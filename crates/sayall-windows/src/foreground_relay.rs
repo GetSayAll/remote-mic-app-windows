@@ -1,6 +1,6 @@
-//! 前台置前中继：高完整性前台窗口（如以 SYSTEM 运行的 IDE）存在时，应用进程
-//! （High/Medium）无法 SetForegroundWindow。SYSTEM 会话中的 ETW 采集器提供一条
-//! 受控的置前管道：应用发送目标 HWND，采集器调用 SetForegroundWindow 并回执。
+//! 前台置前中继：高完整性/SYSTEM 前台窗口存在时，应用进程无法
+//! SetForegroundWindow。SYSTEM 会话中的 ETW 采集器提供一条受控置前管道：
+//! 应用发送目标 HWND，采集器调用 SetForegroundWindow 并回执。
 
 use crate::relay_common::{create_pipe_instance, PipeSecurity};
 use std::io::{Read, Write};
@@ -25,12 +25,16 @@ const ACK_TIMEOUT: Duration = Duration::from_millis(450);
 
 /// 应用侧：请求 SYSTEM 会话中的采集器把 `hwnd` 置前。采集器未运行时快速失败。
 pub fn request_foreground(hwnd: isize) -> Result<(), &'static str> {
+    request_foreground_on(PIPE_NAME, hwnd)
+}
+
+fn request_foreground_on(name: &str, hwnd: isize) -> Result<(), &'static str> {
     let deadline = Instant::now() + CONNECT_TIMEOUT;
     let pipe = loop {
         match std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(PIPE_NAME)
+            .open(name)
         {
             Ok(pipe) => break pipe,
             Err(error) => {
@@ -80,6 +84,10 @@ pub fn request_foreground(hwnd: isize) -> Result<(), &'static str> {
 /// 采集器侧（SYSTEM 用户会话）：启动置前服务线程。`verify_client` 必须校验
 /// 连接方进程（路径 + SHA-256），不信任管道内的任何自报身份。
 pub fn spawn_host(verify_client: impl Fn(u32) -> bool + Send + 'static) -> bool {
+    spawn_host_on(PIPE_NAME, verify_client)
+}
+
+fn spawn_host_on(name: &'static str, verify_client: impl Fn(u32) -> bool + Send + 'static) -> bool {
     thread::Builder::new()
         .name("foreground-host".to_owned())
         .spawn(move || {
@@ -88,7 +96,7 @@ pub fn spawn_host(verify_client: impl Fn(u32) -> bool + Send + 'static) -> bool 
             };
             let security = Arc::new(security);
             loop {
-                let pipe = match create_pipe_instance(PIPE_NAME, &security) {
+                let pipe = match create_pipe_instance(name, &security) {
                     Ok(pipe) => pipe,
                     Err(_) => {
                         thread::sleep(Duration::from_millis(500));
@@ -104,11 +112,10 @@ pub fn spawn_host(verify_client: impl Fn(u32) -> bool + Send + 'static) -> bool 
                     continue;
                 }
                 let mut pid = 0u32;
-                let verified = unsafe {
+                let pid_result = unsafe {
                     GetNamedPipeClientProcessId(HANDLE(pipe.as_raw_handle() as _), &mut pid)
-                }
-                .is_ok()
-                    && verify_client(pid);
+                };
+                let verified = pid_result.is_ok() && verify_client(pid);
                 if verified {
                     let mut frame = [0u8; 9];
                     let mut reader = &pipe;
@@ -131,6 +138,11 @@ pub fn spawn_host(verify_client: impl Fn(u32) -> bool + Send + 'static) -> bool 
                         let ack = [if ok { ACK_OK } else { ACK_ERR }];
                         let mut writer = &pipe;
                         let _ = writer.write_all(&ack);
+                        let _ = unsafe {
+                            windows::Win32::Storage::FileSystem::FlushFileBuffers(HANDLE(
+                                pipe.as_raw_handle() as _,
+                            ))
+                        };
                     }
                 }
                 unsafe {
@@ -139,4 +151,61 @@ pub fn spawn_host(verify_client: impl Fn(u32) -> bool + Send + 'static) -> bool 
             }
         })
         .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, ShowWindow, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE,
+    };
+
+    #[test]
+    fn host_and_client_roundtrip() {
+        let name = Box::leak(
+            format!(
+                r"\\.\pipe\SayAll.ForegroundRelay.test.{}",
+                std::process::id()
+            )
+            .into_boxed_str(),
+        );
+        assert!(spawn_host_on(name, |_| true));
+        let target = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("SayAllForegroundRelayTest"),
+                WINDOW_STYLE(0x9000_0000),
+                20,
+                20,
+                200,
+                120,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("create target window");
+        unsafe {
+            let _ = ShowWindow(target, SW_SHOW);
+        }
+        let mut outcome = Err("not_run");
+        for _ in 0..20 {
+            outcome = request_foreground_on(name, target.0 as isize);
+            if outcome.is_ok() {
+                break;
+            }
+            if outcome == Err("host_unavailable") {
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            break;
+        }
+        unsafe {
+            let _ = DestroyWindow(target);
+        }
+        assert_eq!(outcome, Ok(()), "foreground relay failed: {outcome:?}");
+    }
 }
