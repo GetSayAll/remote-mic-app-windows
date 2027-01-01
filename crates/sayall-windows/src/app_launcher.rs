@@ -2986,12 +2986,12 @@ mod win_impl {
         KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_MENU,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, GetClassNameW, GetForegroundWindow, GetPhysicalCursorPos,
-        GetWindow, GetWindowLongW, GetWindowPlacement, GetWindowRect, GetWindowTextLengthW,
-        GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, SetWindowPos,
-        ShowWindow, SwitchToThisWindow, GWL_EXSTYLE, GW_OWNER, HWND_NOTOPMOST, SWP_NOACTIVATE,
-        SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_RESTORE, SW_SHOW, WINDOWPLACEMENT, WINDOW_EX_STYLE,
-        WINDOW_STYLE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        GetClassNameW, GetForegroundWindow, GetPhysicalCursorPos, GetWindow, GetWindowLongW,
+        GetWindowPlacement, GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId,
+        IsIconic, IsWindowVisible, PeekMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
+        SwitchToThisWindow, GWL_EXSTYLE, GW_OWNER, HWND_NOTOPMOST, MSG, PM_NOREMOVE,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_RESTORE, SW_SHOW, WINDOWPLACEMENT,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     };
 
     /// 隐藏候选最多记录/尝试的个数：覆盖"消息窗口 + 主窗口 + 辅助窗口"这类组合即可，
@@ -3082,35 +3082,19 @@ mod win_impl {
     /// AttachThreadInput/SetForegroundWindow；`SwitchToThisWindow` 是任务栏/
     /// Alt+Tab 使用的系统入口，实测可跨完整性把目标窗口切到前台。
     pub(super) unsafe fn switch_to_this_window(hwnd: HWND) -> bool {
-        // SwitchToThisWindow 要求调用线程有消息队列；引擎线程/阻塞线程通常没有，
-        // 先创建一个隐藏窗口建立队列（实测无队列时调用静默无效）。
-        let hidden = CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            w!("STATIC"),
-            w!("SayAllSwitchForeground"),
-            WINDOW_STYLE(0),
-            0,
-            0,
-            0,
-            0,
-            None,
-            None,
-            None,
-            None,
-        );
+        // SwitchToThisWindow 要求调用线程已建立消息队列；引擎/阻塞线程通常没有，
+        // 用 PeekMessage 建立队列（不创建窗口，避免销毁时前台回退），实测可跨完整性
+        // 把目标窗口切到前台。
+        let mut message = MSG::default();
+        let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
         SwitchToThisWindow(hwnd, true);
-        let mut activated = false;
         for _ in 0..8 {
             if foreground_matches_window(GetForegroundWindow().0 as isize, hwnd.0 as isize) {
-                activated = true;
-                break;
+                return true;
             }
             std::thread::sleep(std::time::Duration::from_millis(25));
         }
-        if let Ok(hidden) = hidden {
-            let _ = DestroyWindow(hidden);
-        }
-        activated
+        false
     }
 
     /// 复核"已知的那个隐藏窗口"是否已经由应用自己显示出来（有界）。
@@ -3439,13 +3423,35 @@ mod win_impl {
         if verified_by_recheck {
             outcome.activated = true;
         }
+        let mut relay_assist = false;
+        let mut relay_reason = "not_needed";
         let mut switch_assist = false;
+        if !outcome.activated {
+            match crate::foreground_relay::request_foreground(hwnd.0 as isize) {
+                Ok(())
+                    if foreground_matches_window(
+                        GetForegroundWindow().0 as isize,
+                        hwnd.0 as isize,
+                    ) =>
+                {
+                    outcome.activated = true;
+                    relay_assist = true;
+                    relay_reason = "passed";
+                }
+                Ok(()) => {
+                    relay_reason = "ack_without_foreground";
+                }
+                Err(reason) => {
+                    relay_reason = reason;
+                }
+            }
+        }
         if !outcome.activated && switch_to_this_window(hwnd) {
             outcome.activated = true;
             switch_assist = true;
         }
         crate::ble::gatt_note(format!(
-            "app_launcher action=show_and_force_foreground terminal_result={} target_result={} class={} self_window={self_window} target_topmost={} visible_before={visible_before} took_show_path={took_show_path} attempt_count={} alt_unlock_submitted={} set_foreground_ok={} verified_by_recheck={verified_by_recheck} switch_assist={switch_assist}",
+            "app_launcher action=show_and_force_foreground terminal_result={} target_result={} class={} self_window={self_window} target_topmost={} visible_before={visible_before} took_show_path={took_show_path} attempt_count={} alt_unlock_submitted={} set_foreground_ok={} verified_by_recheck={verified_by_recheck} relay_assist={relay_assist} relay_reason={relay_reason} switch_assist={switch_assist}",
             if outcome.activated { "passed" } else { "failed" },
             if outcome.activated { "foreground_observed" } else { "foreground_denied" },
             window_class_name(hwnd),

@@ -84,6 +84,16 @@ impl PipeSecurity {
         let sddl = format!(
             "D:P(D;;GA;;;NU)(A;;GA;;;BA)(A;;GA;;;SY)(A;;0x{PIPE_INSTANCE_ACCESS:06X};;;{sid})"
         );
+        Self::from_sddl(&sddl)
+    }
+
+    /// 允许本机已认证用户连接；调用方必须再用进程路径/哈希校验客户端。
+    /// 供 SYSTEM 会话进程创建、普通用户会话应用连接的管道使用。
+    pub(crate) fn build_authenticated() -> Option<Self> {
+        Self::from_sddl("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)")
+    }
+
+    fn from_sddl(sddl: &str) -> Option<Self> {
         let wide: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
         let mut descriptor = windows::Win32::Security::PSECURITY_DESCRIPTOR::default();
         unsafe {

@@ -156,6 +156,12 @@ mod collector {
             logger.log("result=err reason=allow_invalid");
             return std::process::ExitCode::from(3);
         };
+        let fg_allow = allow.clone();
+        let foreground_host_started =
+            sayall_windows::foreground_relay::spawn_host(move |pid| fg_allow.verify(pid).is_ok());
+        logger.log(&format!(
+            "foreground_host started={foreground_host_started}"
+        ));
 
         // D2 改绑守卫（可选）：意图管道（属主经 relay.allow 校验）+ 应用在线
         // → 请求改绑；否则请求恢复。驱动操作与状态标记由 SYSTEM 服务执行
@@ -1347,6 +1353,7 @@ mod collector {
     }
 
     /// 读取 allow 文件：`sha256=<64 hex>` + `path=<应用 exe 绝对路径>`。
+    #[derive(Clone)]
     struct AllowList {
         sha256: String,
         path: String,

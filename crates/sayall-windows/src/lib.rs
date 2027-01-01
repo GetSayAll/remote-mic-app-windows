@@ -56,6 +56,7 @@ pub mod focus_service;
 pub mod focus_windows;
 /// "前台窗口是不是我们自己"——诊断心跳的门（只比较进程号，不记录窗口身份）。
 pub mod foreground;
+pub mod foreground_relay;
 #[cfg(windows)]
 pub mod graceful_exit;
 /// 输入法是否响应 SendInput 语音快捷键的录音会话探测（未响应时回退虚拟 HID）。
