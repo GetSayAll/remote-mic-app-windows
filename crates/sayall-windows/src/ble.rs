@@ -561,9 +561,41 @@ fn voice_audio_health_token(health: VoiceAudioHealth) -> &'static str {
 #[cfg(test)]
 mod voice_audio_rate_tests {
     use super::{
-        classify_voice_audio_rate, should_recover_voice_rate, voice_audio_health_token,
+        classify_voice_audio_rate, connection_parameters_need_throughput,
+        should_recover_voice_rate, voice_audio_health_token, ConnectionParametersObservation,
         VoiceAudioHealth, VOICE_DEGRADED_SAMPLE_RATE_HZ,
     };
+
+    #[test]
+    fn throughput_request_targets_only_degraded_parameters() {
+        let observed = |interval_units, latency_events, timeout_units| {
+            ConnectionParametersObservation::Observed {
+                interval_units,
+                latency_events,
+                timeout_units,
+            }
+        };
+        // 正常高吞吐 / 可用参数：跳过请求，避免扰动已有链路。
+        assert!(!connection_parameters_need_throughput(observed(12, 0, 200)));
+        assert!(!connection_parameters_need_throughput(observed(
+            12, 32, 500
+        )));
+        // 真机 2.0.43 旧款 A3 掉速时的低功耗参数：必须重请求。
+        assert!(connection_parameters_need_throughput(observed(
+            10, 79, 1000
+        )));
+        assert!(connection_parameters_need_throughput(observed(10, 49, 500)));
+        assert!(connection_parameters_need_throughput(observed(
+            16, 10, 1000
+        )));
+        // 读不到当前参数时不盲目重请求。
+        assert!(!connection_parameters_need_throughput(
+            ConnectionParametersObservation::Unavailable(0x8000_0001)
+        ));
+        assert!(!connection_parameters_need_throughput(
+            ConnectionParametersObservation::NotConnected
+        ));
+    }
 
     #[test]
     fn voice_rate_probe_flags_only_slow_streams() {
@@ -3336,6 +3368,19 @@ fn worker_loop(
                         observation,
                     )
                 ));
+                // 空闲/多遥控器干扰下链路会被 Windows/遥控器降回低功耗参数
+                // （2.0.43：旧款 A3 空闲后变 10/79/1000，下一次首按语音开头
+                // 丢失）。观察到降级就立即追加高吞吐请求，不等开流。
+                if message_generation == connection_generation
+                    && session.is_some()
+                    && connection_parameters_need_throughput(observation)
+                {
+                    request_voice_throughput_params(
+                        &mut session,
+                        "conn_params_downgraded",
+                        &link_key,
+                    );
+                }
             }
             WorkerMessage::CallbackError {
                 connection_generation: message_generation,
@@ -5235,15 +5280,29 @@ fn read_connection_parameters(device: &BluetoothLEDevice) -> ConnectionParameter
 }
 
 /// 语音开始前重新请求高吞吐连接参数：多遥控器同时在线时，空闲链路会被
-/// Windows/遥控器改成高延迟参数（如 interval=10、latency=79），A3 麦克风
-/// 通知频率会掉到约 7 帧/秒（正常 33 帧/秒），写进虚拟线的音频严重断续，
-/// 外部输入法拿不到连续语音。开流时重新请求一次并持有到下次请求/清理。
+/// Windows/遥控器改成高延迟参数（如 2.0.43 真机：旧款 A3 空闲约 26 秒后
+/// 从 12/0/200 掉到 10/79/1000），A3 麦克风通知频率掉到约 7 帧/秒（正常
+/// 30+ 帧/秒），写进虚拟线的音频只剩约一半甚至 1/5，外部输入法识别不出字。
 ///
-/// 2027-01-02：先 Close 上一份请求再发起新请求。旧实现直接覆盖
-/// `params_request`（旧 WinRT 请求对象被 drop 而未 Close），Windows 对同一
-/// 连接只认一个未关闭的偏好请求，导致开流时的重请求不生效（真机 2.0.41：
-/// 旧款 A3 只有约 6 帧/秒、日志只有 `requested` 没有 `changed`）。
-/// 日志同时带匿名设备 token（与设置里的设备键一致，不含地址）与请求前读回。
+/// 关键约束（2.0.43 真机日志）：Close 或释放上一份 WinRT 请求会让 Windows
+/// 立刻把链路恢复成默认低功耗参数（`source=changed 10/79/1000` 在 Close 后
+/// 100–300ms 出现），所以**绝不能关闭/覆盖旧请求**；新请求只追加持有到
+/// `extra_params_requests`，会话清理时统一释放。参数已经可用时跳过，避免
+/// 正常链路被反复扰动。日志带匿名设备 token 与请求前读回。
+const MAX_EXTRA_PARAMS_REQUESTS: usize = 16;
+
+fn connection_parameters_need_throughput(observation: ConnectionParametersObservation) -> bool {
+    match observation {
+        ConnectionParametersObservation::Observed {
+            interval_units,
+            latency_events,
+            ..
+        } => interval_units > 12 || latency_events > 32,
+        ConnectionParametersObservation::Unavailable(_)
+        | ConnectionParametersObservation::NotConnected => false,
+    }
+}
+
 fn request_voice_throughput_params(
     session: &mut Option<BleSession>,
     trigger: &'static str,
@@ -5252,33 +5311,45 @@ fn request_voice_throughput_params(
     let Some(active) = session.as_mut() else {
         return;
     };
-    let before = connection_parameters_short(read_connection_parameters(&active.device));
+    let before_observation = read_connection_parameters(&active.device);
+    let before = connection_parameters_short(before_observation);
+    let held_requests =
+        usize::from(active.params_request.is_some()) + active.extra_params_requests.len();
+    if !connection_parameters_need_throughput(before_observation) {
+        gatt_note(format!(
+            "conn_params phase=skipped reason=acceptable trigger={trigger} dev={dev} before={before} held_requests={held_requests} connection_generation={}",
+            active.connection_generation
+        ));
+        return;
+    }
+    if active.extra_params_requests.len() >= MAX_EXTRA_PARAMS_REQUESTS {
+        gatt_note(format!(
+            "conn_params phase=skipped reason=request_cap trigger={trigger} dev={dev} before={before} held_requests={held_requests} connection_generation={}",
+            active.connection_generation
+        ));
+        return;
+    }
     let Ok(parameters) = BluetoothLEPreferredConnectionParameters::ThroughputOptimized() else {
         gatt_note(format!(
             "conn_params phase=requested mode=throughput_optimized trigger={trigger} dev={dev} result=preset_unavailable before={before}"
         ));
         return;
     };
-    let previous_closed = match active.params_request.take() {
-        Some(previous) => match previous.Close() {
-            Ok(()) => "ok",
-            Err(_) => "err",
-        },
-        None => "none",
-    };
     match active
         .device
         .RequestPreferredConnectionParameters(&parameters)
     {
         Ok(request) => {
-            active.params_request = Some(request);
+            active.extra_params_requests.push(request);
+            let held_requests =
+                usize::from(active.params_request.is_some()) + active.extra_params_requests.len();
             gatt_note(format!(
-                "conn_params phase=requested mode=throughput_optimized trigger={trigger} dev={dev} before={before} previous_closed={previous_closed} connection_generation={}",
+                "conn_params phase=requested mode=throughput_optimized trigger={trigger} dev={dev} before={before} held_requests={held_requests} connection_generation={}",
                 active.connection_generation
             ));
         }
         Err(error) => gatt_note(format!(
-            "conn_params phase=completed terminal_result=failed trigger={trigger} dev={dev} before={before} previous_closed={previous_closed} reason=request_failed hresult=0x{:08X}",
+            "conn_params phase=completed terminal_result=failed trigger={trigger} dev={dev} before={before} held_requests={held_requests} reason=request_failed hresult=0x{:08X}",
             error.code().0 as u32
         )),
     }
@@ -6991,6 +7062,9 @@ struct BleSession {
     /// ThroughputOptimized 连接参数请求（2026-09-07 新增）：持有以维持偏好
     /// 生效；Windows 11 前的宿主上请求失败时为 None（降级默认参数）。
     params_request: Option<BluetoothLEPreferredConnectionParametersRequest>,
+    /// 语音开流期间追加的高吞吐参数请求：必须与 `params_request` 一并持有到
+    /// 会话清理，不能关闭或覆盖旧请求（关闭会立刻让 Windows 回退低功耗）。
+    extra_params_requests: Vec<BluetoothLEPreferredConnectionParametersRequest>,
     /// 诊断开关 `SAYALL_BLE_MAINTAIN` 打开时持有的 GATT 会话；用于验证
     /// Windows 是否在空闲时主动断开链路。默认 None，不影响既有路径。
     maintain_session: Option<GattSession>,
@@ -7140,6 +7214,7 @@ impl PendingBleConnection {
                 .expect("pending connection subscription is owned"),
             params_token: self.params_token.take(),
             params_request: self.params_request.take(),
+            extra_params_requests: Vec::new(),
             maintain_session: self.maintain_session.take(),
             last_notify_at: None,
             enrich_at: None,
@@ -8148,6 +8223,21 @@ impl BleSession {
                         ));
                     }
                 }
+            }
+            let extra_requests: Vec<_> = self.extra_params_requests.drain(..).collect();
+            if !extra_requests.is_empty() {
+                let mut closed = 0usize;
+                for request in extra_requests {
+                    if request.Close().is_ok() {
+                        closed += 1;
+                    } else {
+                        best_effort_failures += 1;
+                    }
+                }
+                gatt_note(format!(
+                    "conn_params phase=released terminal_result=submitted source=session_cleanup extras={closed} connection_generation={} effective=unknown",
+                    self.connection_generation
+                ));
             }
             if let Some(session) = self.maintain_session.take() {
                 let _ = session.SetMaintainConnection(false);
