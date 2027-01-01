@@ -12,8 +12,10 @@ use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, DisconnectNamedPipe, GetNamedPipeClientProcessId, PeekNamedPipe,
 };
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, SetForegroundWindow, SwitchToThisWindow,
+    GetForegroundWindow, GetWindowThreadProcessId, PeekMessageW, SetForegroundWindow,
+    SwitchToThisWindow, MSG, PM_NOREMOVE,
 };
 
 pub const PIPE_NAME: &str = r"\\.\pipe\SayAll.ForegroundRelay.v1";
@@ -124,7 +126,26 @@ fn spawn_host_on(name: &'static str, verify_client: impl Fn(u32) -> bool + Send 
                             u64::from_le_bytes(frame[1..9].try_into().unwrap_or([0; 8])) as isize;
                         let target =
                             windows::Win32::Foundation::HWND(raw as *mut core::ffi::c_void);
+                        // SYSTEM 服务进程不是前台进程；挂接前台线程输入队列后
+                        // SetForegroundWindow 才能跨完整性把目标窗口置前。
+                        let mut message = MSG::default();
+                        let _ = unsafe { PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE) };
+                        let foreground = unsafe { GetForegroundWindow() };
+                        let foreground_thread =
+                            unsafe { GetWindowThreadProcessId(foreground, None) };
+                        let current_thread = unsafe { GetCurrentThreadId() };
+                        let attached = foreground_thread != 0
+                            && foreground_thread != current_thread
+                            && unsafe {
+                                AttachThreadInput(foreground_thread, current_thread, true)
+                            }
+                            .as_bool();
                         let mut ok = unsafe { SetForegroundWindow(target) }.as_bool();
+                        if attached {
+                            let _ = unsafe {
+                                AttachThreadInput(foreground_thread, current_thread, false)
+                            };
+                        }
                         if !ok {
                             unsafe { SwitchToThisWindow(target, true) };
                         }

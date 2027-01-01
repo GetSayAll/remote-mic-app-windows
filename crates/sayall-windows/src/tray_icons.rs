@@ -248,10 +248,21 @@ fn invoke_element(
             "no_supported_pattern",
         ),
     };
-    if let Ok(pattern) =
-        unsafe { element.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) }
-    {
-        if unsafe { pattern.Invoke() }.is_ok() {
+    let started = std::time::Instant::now();
+    let pattern =
+        unsafe { element.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) };
+    let pattern_ms = started.elapsed().as_millis();
+    if let Ok(pattern) = pattern {
+        let invoke_started = std::time::Instant::now();
+        let invoked = unsafe { pattern.Invoke() }.is_ok();
+        crate::ble::gatt_note(format!(
+            "tray_icons action=invoke_detail invocation={} get_pattern_ms={} invoke_ms={} submitted={}",
+            invocation,
+            pattern_ms,
+            invoke_started.elapsed().as_millis(),
+            invoked
+        ));
+        if invoked {
             return TrayInvokeResult {
                 submitted: true,
                 method: invoke_method,
