@@ -75,10 +75,14 @@ pub(crate) fn invoke_tray_icon(
     }
 
     let result = crate::focus_windows::with_automation(move |automation: &IUIAutomation| {
+        let tray = find_tray_element(automation);
+        let tray_elements = tray
+            .as_ref()
+            .map(|tray| notify_icon_elements(automation, tray));
         // 1) 直显区按托盘提示文本匹配（既有路径，覆盖绝大多数有 tooltip 的应用）。
         if !candidates.is_empty() {
-            if let Some(tray) = find_tray_element(automation) {
-                if let Some(element) = find_by_name(automation, &tray, &candidates) {
+            if let Some(elements) = tray_elements.as_deref() {
+                if let Some(element) = find_by_name(elements, &candidates) {
                     return invoke_element(&element, "visible");
                 }
             }
@@ -95,8 +99,8 @@ pub(crate) fn invoke_tray_icon(
                 matched: false,
             };
         }
-        if let Some(tray) = find_tray_element(automation) {
-            if let Some(element) = find_by_rect(automation, &tray, &icon_rects) {
+        if let Some(elements) = tray_elements.as_deref() {
+            if let Some(element) = find_by_rect(elements, &icon_rects) {
                 return invoke_element(&element, "visible");
             }
         }
@@ -106,7 +110,7 @@ pub(crate) fn invoke_tray_icon(
         // 后走“重新拉起”，新起登录小窗（2026-11-15 本机 8→12 进程复现）。
         let already_open = find_overflow_element(automation).is_some();
         if !already_open {
-            let Some(toggle) = find_overflow_toggle(automation) else {
+            let Some(toggle) = find_overflow_toggle(automation, tray_elements.as_deref()) else {
                 return TrayInvokeResult {
                     submitted: false,
                     method: "overflow_toggle_unavailable",
@@ -136,8 +140,9 @@ pub(crate) fn invoke_tray_icon(
         std::thread::sleep(std::time::Duration::from_millis(500));
         // 浮层打开后图标矩形会从“折叠按钮”变成浮层内的真实位置，必须重取。
         icon_rects = target_tray_icon_rects(&process_exe_names);
-        let found = find_by_rect(automation, &overflow, &icon_rects)
-            .or_else(|| find_by_name(automation, &overflow, &candidates));
+        let overflow_elements = notify_icon_elements(automation, &overflow);
+        let found = find_by_rect(&overflow_elements, &icon_rects)
+            .or_else(|| find_by_name(&overflow_elements, &candidates));
         match found {
             Some(element) => invoke_element(&element, "overflow"),
             None => TrayInvokeResult {
@@ -238,17 +243,16 @@ fn invoke_element(
 
 #[cfg(windows)]
 fn find_by_name(
-    automation: &windows::Win32::UI::Accessibility::IUIAutomation,
-    container: &windows::Win32::UI::Accessibility::IUIAutomationElement,
+    elements: &[windows::Win32::UI::Accessibility::IUIAutomationElement],
     candidates: &[String],
 ) -> Option<windows::Win32::UI::Accessibility::IUIAutomationElement> {
     let borrowed: Vec<&str> = candidates.iter().map(String::as_str).collect();
-    for element in notify_icon_elements(automation, container) {
+    for element in elements {
         let name = unsafe { element.CurrentName() }
             .map(|value| value.to_string())
             .unwrap_or_default();
         if tray_tooltip_matches(&name, &borrowed) {
-            return Some(element);
+            return Some(element.clone());
         }
     }
     None
@@ -256,14 +260,13 @@ fn find_by_name(
 
 #[cfg(windows)]
 fn find_by_rect(
-    automation: &windows::Win32::UI::Accessibility::IUIAutomation,
-    container: &windows::Win32::UI::Accessibility::IUIAutomationElement,
+    elements: &[windows::Win32::UI::Accessibility::IUIAutomationElement],
     icon_rects: &[(f64, f64, f64, f64)],
 ) -> Option<windows::Win32::UI::Accessibility::IUIAutomationElement> {
     if icon_rects.is_empty() {
         return None;
     }
-    for element in notify_icon_elements(automation, container) {
+    for element in elements {
         let Ok(rect) = (unsafe { element.CurrentBoundingRectangle() }) else {
             continue;
         };
@@ -271,7 +274,7 @@ fn find_by_rect(
             .iter()
             .any(|icon_rect| rect_matches(*icon_rect, rect))
         {
-            return Some(element);
+            return Some(element.clone());
         }
     }
     None
@@ -303,13 +306,35 @@ struct TrayIconEntry {
     rect: (f64, f64, f64, f64),
 }
 
-/// 目标进程登记的通知图标。QQ（Electron）的图标没有 tooltip，且默认在
-/// 折叠区；这是唯一不依赖提示文本、又能跨“直显区/折叠区”定位它的公开口径。
 #[cfg(windows)]
-fn target_tray_icon_entries(process_exe_names: &[String]) -> Vec<TrayIconEntry> {
+fn tray_icon_entry_for(hwnd: windows::Win32::Foundation::HWND, u_id: u32) -> Option<TrayIconEntry> {
+    use windows::Win32::UI::Shell::{Shell_NotifyIconGetRect, NOTIFYICONIDENTIFIER};
+
+    let identifier = NOTIFYICONIDENTIFIER {
+        cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
+        hWnd: hwnd,
+        uID: u_id,
+        guidItem: windows::core::GUID::zeroed(),
+    };
+    let rect = unsafe { Shell_NotifyIconGetRect(&identifier) }.ok()?;
+    Some(TrayIconEntry {
+        hwnd,
+        u_id,
+        rect: (
+            f64::from(rect.left),
+            f64::from(rect.top),
+            f64::from(rect.right - rect.left),
+            f64::from(rect.bottom - rect.top),
+        ),
+    })
+}
+
+#[cfg(windows)]
+fn process_top_level_windows(
+    process_exe_names: &[String],
+) -> Vec<windows::Win32::Foundation::HWND> {
     use windows::core::BOOL;
     use windows::Win32::Foundation::{HWND, LPARAM};
-    use windows::Win32::UI::Shell::{Shell_NotifyIconGetRect, NOTIFYICONIDENTIFIER};
     use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId};
 
     struct Context {
@@ -341,28 +366,79 @@ fn target_tray_icon_entries(process_exe_names: &[String]) -> Vec<TrayIconEntry> 
             LPARAM(&mut context as *mut Context as isize),
         );
     }
+    context.windows
+}
+
+#[cfg(windows)]
+fn tray_icon_entries_for_windows(
+    windows: &[windows::Win32::Foundation::HWND],
+) -> Vec<TrayIconEntry> {
     let mut entries = Vec::new();
-    for hwnd in context.windows {
+    for &hwnd in windows {
         for u_id in 0..64u32 {
-            let identifier = NOTIFYICONIDENTIFIER {
-                cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
-                hWnd: hwnd,
-                uID: u_id,
-                guidItem: windows::core::GUID::zeroed(),
-            };
-            if let Ok(rect) = unsafe { Shell_NotifyIconGetRect(&identifier) } {
-                entries.push(TrayIconEntry {
-                    hwnd,
-                    u_id,
-                    rect: (
-                        f64::from(rect.left),
-                        f64::from(rect.top),
-                        f64::from(rect.right - rect.left),
-                        f64::from(rect.bottom - rect.top),
-                    ),
-                });
+            if let Some(entry) = tray_icon_entry_for(hwnd, u_id) {
+                entries.push(entry);
             }
         }
+    }
+    entries
+}
+
+/// 进程的通知图标 `(窗口, uID)` 缓存：Shell_NotifyIconGetRect 的探测要遍历
+/// 进程全部顶层窗口 × 0..64 个图标槽（WeChat 有十余个窗口），每次唤回都全量
+/// 扫描会带来数百毫秒延迟。缓存只在还有效时复用，矩形仍每次重新读取。
+#[cfg(windows)]
+static TRAY_ICON_ID_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, Vec<(isize, u32)>>>,
+> = std::sync::OnceLock::new();
+
+#[cfg(windows)]
+fn tray_icon_cache_key(process_exe_names: &[String]) -> String {
+    let mut names: Vec<String> = process_exe_names
+        .iter()
+        .map(|name| name.trim().to_ascii_lowercase())
+        .collect();
+    names.sort();
+    names.join("|")
+}
+
+#[cfg(windows)]
+fn cached_tray_icon_entries(key: &str) -> Option<Vec<TrayIconEntry>> {
+    use windows::Win32::Foundation::HWND;
+    let ids = TRAY_ICON_ID_CACHE.get()?.lock().ok()?.get(key)?.clone();
+    let entries: Vec<TrayIconEntry> = ids
+        .into_iter()
+        .filter_map(|(raw, u_id)| tray_icon_entry_for(HWND(raw as *mut core::ffi::c_void), u_id))
+        .collect();
+    (!entries.is_empty()).then_some(entries)
+}
+
+#[cfg(windows)]
+fn remember_tray_icon_entries(key: &str, entries: &[TrayIconEntry]) {
+    let ids: Vec<(isize, u32)> = entries
+        .iter()
+        .map(|entry| (entry.hwnd.0 as isize, entry.u_id))
+        .collect();
+    if let Ok(mut map) = TRAY_ICON_ID_CACHE
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+        .lock()
+    {
+        map.insert(key.to_owned(), ids);
+    }
+}
+
+/// 目标进程登记的通知图标。QQ（Electron）的图标没有 tooltip，且默认在
+/// 折叠区；这是唯一不依赖提示文本、又能跨“直显区/折叠区”定位它的公开口径。
+#[cfg(windows)]
+fn target_tray_icon_entries(process_exe_names: &[String]) -> Vec<TrayIconEntry> {
+    let key = tray_icon_cache_key(process_exe_names);
+    if let Some(entries) = cached_tray_icon_entries(&key) {
+        return entries;
+    }
+    let windows = process_top_level_windows(process_exe_names);
+    let entries = tray_icon_entries_for_windows(&windows);
+    if !entries.is_empty() {
+        remember_tray_icon_entries(&key, &entries);
     }
     entries
 }
@@ -395,18 +471,23 @@ fn try_electron_tray_gesture(
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, PostMessageW, WM_APP};
 
-    let entries = target_tray_icon_entries(process_exe_names);
+    let hosts: Vec<windows::Win32::Foundation::HWND> = process_top_level_windows(process_exe_names)
+        .into_iter()
+        .filter(|hwnd| {
+            let mut buffer = [0u16; 128];
+            let length = unsafe { GetClassNameW(*hwnd, &mut buffer) }.max(0) as usize;
+            is_electron_tray_host_class(&String::from_utf16_lossy(&buffer[..length]))
+        })
+        .collect();
+    if hosts.is_empty() {
+        return None;
+    }
+    let entries = tray_icon_entries_for_windows(&hosts);
     if entries.is_empty() {
         return None;
     }
     let mut submitted = false;
     for entry in entries {
-        let mut buffer = [0u16; 128];
-        let length = unsafe { GetClassNameW(entry.hwnd, &mut buffer) }.max(0) as usize;
-        let class_name = String::from_utf16_lossy(&buffer[..length]);
-        if !is_electron_tray_host_class(&class_name) {
-            continue;
-        }
         let posted = unsafe {
             PostMessageW(
                 Some(entry.hwnd),
@@ -484,6 +565,7 @@ fn is_show_hidden_label(name: &str) -> bool {
 #[cfg(windows)]
 fn find_overflow_toggle(
     automation: &windows::Win32::UI::Accessibility::IUIAutomation,
+    tray_notify: Option<&[windows::Win32::UI::Accessibility::IUIAutomationElement]>,
 ) -> Option<windows::Win32::UI::Accessibility::IUIAutomationElement> {
     use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::UI::Accessibility::{TreeScope_Descendants, UIA_AutomationIdPropertyId};
@@ -516,9 +598,16 @@ fn find_overflow_toggle(
         buttons.push(element);
     }
 
-    let notify = notify_icon_elements(automation, &tray);
+    let owned_notify;
+    let notify: &[windows::Win32::UI::Accessibility::IUIAutomationElement] = match tray_notify {
+        Some(elements) => elements,
+        None => {
+            owned_notify = notify_icon_elements(automation, &tray);
+            &owned_notify
+        }
+    };
     let mut leftmost: Option<f64> = None;
-    for element in &notify {
+    for element in notify {
         let Ok(rect) = (unsafe { element.CurrentBoundingRectangle() }) else {
             continue;
         };
@@ -650,6 +739,18 @@ mod tests {
         assert!(is_show_hidden_label("Show hidden icons"));
         assert!(!is_show_hidden_label("DimAgent"));
         assert!(!is_show_hidden_label(""));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tray_icon_cache_key_is_order_and_case_independent() {
+        let a = vec!["Weixin.exe".to_owned(), "WeChat.exe".to_owned()];
+        let b = vec!["wechat.exe".to_owned(), "WEIXIN.EXE".to_owned()];
+        assert_eq!(tray_icon_cache_key(&a), tray_icon_cache_key(&b));
+        assert_ne!(
+            tray_icon_cache_key(&a),
+            tray_icon_cache_key(&["Weixin.exe".to_owned()])
+        );
     }
 
     #[test]

@@ -1200,6 +1200,17 @@ pub fn activate_or_launch(id: &str) -> Result<(), String> {
             RunningWindowDisposition::ActivateVisible => match activate_running(app.exe_names) {
                 RunningActivation::Activated(_) => return Ok(()),
                 RunningActivation::ForegroundDenied => {
+                    // 登录小窗/刚恢复的主窗口可能在启动瞬间短暂拒绝置前；在有界
+                    // 预算内重试，而不是让用户再按一次。
+                    if let Some(hwnd) = visibility.largest_visible {
+                        if activate_known_window_until(hwnd, LAUNCH_FOREGROUND_ACTIVATION_BUDGET) {
+                            crate::ble::gatt_note(format!(
+                                "app_launcher action=activate_or_launch preset={} phase=activate_visible_retry terminal_result=passed",
+                                app.id
+                            ));
+                            return Ok(());
+                        }
+                    }
                     return Err("Windows 拒绝将目标应用切换到前台".to_owned());
                 }
                 RunningActivation::NotFound => {}
@@ -1208,6 +1219,7 @@ pub fn activate_or_launch(id: &str) -> Result<(), String> {
                 // 应用已运行，但窗口收在托盘里（如微信/QQ 关闭到托盘）。**先走应用自己的
                 // 托盘图标**——这是用户平时"把应用叫回来"的方式，窗口由应用自己恢复，
                 // 状态一致、可交互（2026-10-03 真机：直接 ShowWindow 出来的窗口点不动）。
+                let tray_started = std::time::Instant::now();
                 let (tray, restored) = tray_restore_with_double_click(
                     &preset_tray_names(app),
                     app.exe_names,
@@ -1215,12 +1227,13 @@ pub fn activate_or_launch(id: &str) -> Result<(), String> {
                     visibility.hidden_max_area,
                 );
                 crate::ble::gatt_note(format!(
-                    "app_launcher action=activate_or_launch preset={} phase=tray_icon matched={} submitted={} method={} terminal_result={}",
+                    "app_launcher action=activate_or_launch preset={} phase=tray_icon matched={} submitted={} method={} terminal_result={} elapsed_ms={}",
                     app.id,
                     tray.matched,
                     tray.submitted,
                     tray.method,
                     if restored.is_some() { "passed" } else { "failed" },
+                    tray_started.elapsed().as_millis(),
                 ));
                 if let Some(hwnd) = restored {
                     // 托盘回调只保证窗口可见，不保证它成为前台；方案按前台应用匹配，
@@ -2065,31 +2078,93 @@ fn activate_known_window_with_retry(hwnd: isize) -> bool {
     unsafe { win_impl::activate_known_window(hwnd) }
 }
 
-/// 启动完成后的有界置前；等不到窗口就返回 `Ok`（应用可能仍在启动，界面稍后自行出现）。
+/// 已知窗口的有界置前重试：窗口已出现但首次被 Windows 拒绝时，持续尝试到
+/// 预算耗尽（登录小窗/刚启动窗口常在第 1 秒后才接受前台）。
 #[cfg(windows)]
-fn foreground_after_launch(app: &PresetApp) -> Result<(), String> {
-    for _ in 0..LAUNCH_FOREGROUND_CHECKS {
-        if let Some(hwnd) = target_window_visibility(app.id).and_then(|visit| visit.largest_visible)
-        {
-            let activated = activate_known_window_with_retry(hwnd);
-            crate::ble::gatt_note(format!(
-                "app_launcher action=activate_or_launch preset={} phase=foreground_after_launch terminal_result={}",
-                app.id,
-                if activated { "passed" } else { "failed" }
-            ));
-            return if activated {
-                Ok(())
-            } else {
-                Err("Windows 拒绝将目标应用切换到前台".to_owned())
-            };
+fn activate_known_window_until(hwnd: isize, budget: std::time::Duration) -> bool {
+    let started = std::time::Instant::now();
+    loop {
+        if unsafe { win_impl::activate_known_window(hwnd) } {
+            return true;
+        }
+        if started.elapsed() >= budget {
+            return false;
         }
         std::thread::sleep(LAUNCH_FOREGROUND_WAIT);
     }
-    crate::ble::gatt_note(format!(
-        "app_launcher action=activate_or_launch preset={} phase=foreground_after_launch terminal_result=skipped reason=window_not_observed_within_budget",
-        app.id
-    ));
-    Ok(())
+}
+
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LaunchForegroundOutcome {
+    Activated,
+    Denied,
+    WindowNotObserved,
+}
+
+/// 启动后的有界置前：等待目标窗口出现（最长 3 s），出现后持续重试置前
+/// （最长 3 s）。不能因为窗口刚出现时一次失败就放弃：微信登录小窗冷启动时
+/// 窗口已可见但前台锁/初始化尚未就绪，立即返回错误会表现为"打开了但没到最前"。
+#[cfg(windows)]
+fn foreground_after_launch_target(
+    mut find_hwnd: impl FnMut() -> Option<isize>,
+    window_budget: std::time::Duration,
+    activation_budget: std::time::Duration,
+) -> LaunchForegroundOutcome {
+    let started = std::time::Instant::now();
+    let mut first_seen: Option<std::time::Instant> = None;
+    loop {
+        if let Some(hwnd) = find_hwnd() {
+            let seen_at = *first_seen.get_or_insert_with(std::time::Instant::now);
+            if activate_known_window_with_retry(hwnd) {
+                return LaunchForegroundOutcome::Activated;
+            }
+            if seen_at.elapsed() >= activation_budget {
+                return LaunchForegroundOutcome::Denied;
+            }
+        } else if started.elapsed() >= window_budget {
+            return LaunchForegroundOutcome::WindowNotObserved;
+        }
+        std::thread::sleep(LAUNCH_FOREGROUND_WAIT);
+    }
+}
+
+#[cfg(windows)]
+const LAUNCH_FOREGROUND_WINDOW_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
+#[cfg(windows)]
+const LAUNCH_FOREGROUND_ACTIVATION_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// 启动完成后的有界置前；等不到窗口就返回 `Ok`（应用可能仍在启动，界面稍后自行出现）。
+#[cfg(windows)]
+fn foreground_after_launch(app: &PresetApp) -> Result<(), String> {
+    let outcome = foreground_after_launch_target(
+        || target_window_visibility(app.id).and_then(|visit| visit.largest_visible),
+        LAUNCH_FOREGROUND_WINDOW_BUDGET,
+        LAUNCH_FOREGROUND_ACTIVATION_BUDGET,
+    );
+    match outcome {
+        LaunchForegroundOutcome::Activated => {
+            crate::ble::gatt_note(format!(
+                "app_launcher action=activate_or_launch preset={} phase=foreground_after_launch terminal_result=passed",
+                app.id
+            ));
+            Ok(())
+        }
+        LaunchForegroundOutcome::Denied => {
+            crate::ble::gatt_note(format!(
+                "app_launcher action=activate_or_launch preset={} phase=foreground_after_launch terminal_result=failed",
+                app.id
+            ));
+            Err("Windows 拒绝将目标应用切换到前台".to_owned())
+        }
+        LaunchForegroundOutcome::WindowNotObserved => {
+            crate::ble::gatt_note(format!(
+                "app_launcher action=activate_or_launch preset={} phase=foreground_after_launch terminal_result=skipped reason=window_not_observed_within_budget",
+                app.id
+            ));
+            Ok(())
+        }
+    }
 }
 
 /// 自定义目标的窗口口径：exe 名 + `.lnk` 的同安装目录同族进程。
@@ -2121,28 +2196,34 @@ fn foreground_after_custom_launch(
     exe_name: &str,
     is_shortcut: bool,
 ) -> Result<(), String> {
-    for _ in 0..LAUNCH_FOREGROUND_CHECKS {
-        if let Some(hwnd) =
-            custom_window_visibility(entry_path, exe_name, is_shortcut).largest_visible
-        {
-            let activated = activate_known_window_with_retry(hwnd);
-            crate::ble::gatt_note(format!(
-                "app_launcher action=activate_or_launch target_kind=custom phase=foreground_after_launch terminal_result={}",
-                if activated { "passed" } else { "failed" }
-            ));
-            return if activated {
-                Ok(())
-            } else {
-                Err("Windows 拒绝将目标应用切换到前台".to_owned())
-            };
-        }
-        std::thread::sleep(LAUNCH_FOREGROUND_WAIT);
-    }
-    crate::ble::gatt_note(
-        "app_launcher action=activate_or_launch target_kind=custom phase=foreground_after_launch terminal_result=skipped reason=window_not_observed_within_budget"
-            .to_owned(),
+    let outcome = foreground_after_launch_target(
+        || custom_window_visibility(entry_path, exe_name, is_shortcut).largest_visible,
+        LAUNCH_FOREGROUND_WINDOW_BUDGET,
+        LAUNCH_FOREGROUND_ACTIVATION_BUDGET,
     );
-    Ok(())
+    match outcome {
+        LaunchForegroundOutcome::Activated => {
+            crate::ble::gatt_note(
+                "app_launcher action=activate_or_launch target_kind=custom phase=foreground_after_launch terminal_result=passed"
+                    .to_owned(),
+            );
+            Ok(())
+        }
+        LaunchForegroundOutcome::Denied => {
+            crate::ble::gatt_note(
+                "app_launcher action=activate_or_launch target_kind=custom phase=foreground_after_launch terminal_result=failed"
+                    .to_owned(),
+            );
+            Err("Windows 拒绝将目标应用切换到前台".to_owned())
+        }
+        LaunchForegroundOutcome::WindowNotObserved => {
+            crate::ble::gatt_note(
+                "app_launcher action=activate_or_launch target_kind=custom phase=foreground_after_launch terminal_result=skipped reason=window_not_observed_within_budget"
+                    .to_owned(),
+            );
+            Ok(())
+        }
+    }
 }
 
 /// `SetForegroundWindow` 之后 Windows 可能异步完成前台切换，单次读回会把成功的
