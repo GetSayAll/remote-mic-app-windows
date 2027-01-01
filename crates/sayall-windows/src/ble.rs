@@ -1401,6 +1401,16 @@ impl DeviceLink {
         let _ = self.sender.send(WorkerMessage::RemoteDeviceArrived);
     }
 
+    /// Chromecast ETW 按键活动触发的立即重连：A3（FW 26.0）按键只走 BthPort
+    /// ETW、不产生 Raw Input/HID arrival，恢复预算耗尽后这是唯一能在用户按键
+    /// 时唤醒 GATT 链路的信号（2027-01-01 真机：新款 A3 停在“未连接”）。
+    pub fn wake_cast_activity(&self) {
+        if !cast_activity_should_wake(lock(&self.state).phase) {
+            return;
+        }
+        let _ = self.sender.send(WorkerMessage::CastActivityReconnect);
+    }
+
     /// 退出前的优雅关闭（2026-09-16）：请求工作线程关闭会话，并在**有界时间**内
     /// 等待其完成（`ble_session_cleanup` 落盘）后才返回。
     ///
@@ -1656,6 +1666,9 @@ impl BleRuntime {
 
     fn ensure_link(&self, key: &str, device_id: &str) -> Arc<DeviceLink> {
         lock(&self.devices).insert(key.to_owned(), device_id.to_owned());
+        if let Some(address) = bluetooth_address_from_device_id(device_id) {
+            note_remembered_remote_address(address);
+        }
         let mut links = lock(&self.links);
         if let Some(link) = links.get(key) {
             return Arc::clone(link);
@@ -1866,6 +1879,34 @@ impl BleRuntime {
         self.wake_reconnect_for(None);
     }
 
+    /// Chromecast ETW 按键活动唤醒：有明确地址时唤醒对应链路；连接句柄没有
+    /// 地址证据（HOGP 常驻链路重启后收不到 ConnectionComplete）时唤醒所有
+    /// 暂时离线的 Chromecast 链路。在线链路由 `DeviceLink::wake_cast_activity`
+    /// 自行跳过，避免每条通知都入队。
+    pub fn wake_cast_activity_for(&self, address: Option<u64>) {
+        if let Some(address) = address {
+            if let Some(key) = self.link_key_for_address(Some(address)) {
+                if let Some(link) = lock(&self.links).get(&key).cloned() {
+                    link.wake_cast_activity();
+                    return;
+                }
+            }
+        }
+        let devices = lock(&self.devices).clone();
+        for (key, link) in lock(&self.links).iter() {
+            let Some(device_id) = devices.get(key) else {
+                continue;
+            };
+            let Some(address) = bluetooth_address_from_device_id(device_id) else {
+                continue;
+            };
+            if remote_model_for_address(address) != Some(RemoteModel::Chromecast) {
+                continue;
+            }
+            link.wake_cast_activity();
+        }
+    }
+
     pub fn rediscover_now(&self) {
         for link in lock(&self.links).values() {
             link.rediscover_now();
@@ -1960,6 +2001,11 @@ fn phase_is_online_for_active(phase: ConnectionPhase) -> bool {
             | ConnectionPhase::Streaming
             | ConnectionPhase::Draining
     )
+}
+
+/// Chromecast ETW 按键活动是否需要唤醒该链路：在线或已在重连中时不重复入队。
+fn cast_activity_should_wake(phase: ConnectionPhase) -> bool {
+    !phase_is_online_for_active(phase) && phase != ConnectionPhase::Reconnecting
 }
 
 fn phase_is_connected_for_fallback(phase: ConnectionPhase) -> bool {
@@ -2138,6 +2184,9 @@ pub(crate) enum WorkerMessage {
     /// （issue #618：自启首连请求挂起或失败后，链路恢复应自动重做一次完整
     /// 连接，而不是等重启进程）。与 `RemoteDeviceArrived` 同一套提前重连判定。
     LinkConnectedObserved,
+    /// Chromecast ETW 按键报告表明遥控器正在活动：暂停的 Chromecast 链路
+    /// 立即进入一次有冷却的受控恢复窗口（A3 FW 26.0 没有 Raw Input wake）。
+    CastActivityReconnect,
     /// 强制重建 BLE 链路（§5.4 绑定前提）：采集器/中继晚于首连就位时，
     /// 断开重连让 Uncached 服务发现重新上线，绑定状态机才能拿到证据。
     /// 仅在语音空闲时执行（按住会话不被打断）。
@@ -2956,6 +3005,33 @@ fn worker_loop(
                         last_attempt_finished,
                         &mut suppressed_promotions,
                         "link_connected",
+                    );
+                }
+            }
+            WorkerMessage::CastActivityReconnect => {
+                // Chromecast ETW 按键活动：与真实按键同源（非自身诱发的 arrival），
+                // 暂停中的链路立即恢复一个有限窗口；未暂停时同样可提前退避。
+                if !assist_paused_reconnect(
+                    &session,
+                    &preferred_device_id,
+                    system_suspended,
+                    &mut recovery,
+                    &mut backoff,
+                    &mut reconnect_deadline,
+                    &state,
+                    last_attempt_finished,
+                    "cast_etw",
+                ) {
+                    advance_reconnect(
+                        &session,
+                        &preferred_device_id,
+                        system_suspended,
+                        &mut backoff,
+                        &mut reconnect_deadline,
+                        &state,
+                        last_attempt_finished,
+                        &mut suppressed_promotions,
+                        "cast_etw",
                     );
                 }
             }
@@ -7401,6 +7477,11 @@ impl BleSession {
         // Chromecast 普通键与 RC003 三键（避免共享 ATVV 服务时互相误绑）。
         note_remote_model(address, model);
         note_remote_name(address, &name);
+        if model == RemoteModel::Chromecast {
+            note_recent_cast_gatt_activity(address);
+        }
+        let _cast_discovery_guard =
+            (model == RemoteModel::Chromecast).then(|| CastGattDiscoveryGuard::new(address));
         {
             let mut snapshot = lock(state);
             snapshot.phase = ConnectionPhase::Discovering;
@@ -8073,6 +8154,74 @@ static AUDIO_NOTIFY_BYTES: AtomicU64 = AtomicU64::new(0);
 
 static LIVE_REMOTE_ADDRESSES: Mutex<Vec<LiveRemoteSession>> = Mutex::new(Vec::new());
 
+/// 本次运行已建立/恢复过链路的遥控器地址（含启动恢复但 GATT 暂时失败的设备）。
+/// Chromecast 连接归属解析需要把“暂时离线的已记住遥控器”算作候选，否则两条
+/// A3 在线时会漏掉休眠的那条并把按键错绑到另一条（2027-01-01 真机：新款 A3
+/// 未连接时按键落到旧款映射）。
+static REMEMBERED_REMOTE_ADDRESSES: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// 最近一次 Chromecast 应用侧 GATT 连接/服务刷新（地址 + 时间）。
+/// 启动恢复/手动重连时系统 ACL 往往早已被 HOGP 常驻链路建立、收不到
+/// ConnectionComplete；此时该次 GATT 服务发现产生的 CastDiscovery 帧可借这个
+/// 单一近期地址把连接精确归属到对应遥控器（多于一个近期地址则不猜）。
+static RECENT_CAST_GATT_ACTIVITY: Mutex<Vec<(u64, Instant)>> = Mutex::new(Vec::new());
+pub(crate) const RECENT_CAST_GATT_WINDOW: Duration = Duration::from_secs(6);
+
+/// 应用侧当前正在做 GATT 服务发现/无缓存刷新的 Chromecast 地址（RAII 维护）。
+/// 该窗口内产生的 CastDiscovery 帧可精确归属到这台遥控器，即使同时有多台
+/// 其他 Chromecast 刚重连过（不受近期活动列表里旧条目干扰）。
+static ACTIVE_CAST_GATT_DISCOVERY: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+struct CastGattDiscoveryGuard {
+    address: u64,
+}
+
+impl CastGattDiscoveryGuard {
+    fn new(address: u64) -> Self {
+        let address = address & 0xFFFF_FFFF_FFFF;
+        if address != 0 {
+            let mut active = ACTIVE_CAST_GATT_DISCOVERY
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if !active.contains(&address) {
+                active.push(address);
+            }
+        }
+        Self { address }
+    }
+}
+
+impl Drop for CastGattDiscoveryGuard {
+    fn drop(&mut self) {
+        if self.address == 0 {
+            return;
+        }
+        let mut active = ACTIVE_CAST_GATT_DISCOVERY
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        active.retain(|address| *address != self.address);
+    }
+}
+
+fn sole_active_cast_address_from(active: &[u64]) -> Option<u64> {
+    let mut unique = active.to_vec();
+    unique.sort_unstable();
+    unique.dedup();
+    if unique.len() == 1 {
+        unique.first().copied()
+    } else {
+        None
+    }
+}
+
+/// 当前只有一个 Chromecast 正在做 GATT 发现/刷新时返回其地址。
+pub(crate) fn sole_active_cast_gatt_discovery() -> Option<u64> {
+    let active = ACTIVE_CAST_GATT_DISCOVERY
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    sole_active_cast_address_from(&active)
+}
+
 /// 设备地址 → 型号（连接建立早期写入；供 ETW 管线按连接区分 Chromecast/RC003）。
 static KNOWN_REMOTE_MODELS: Mutex<Vec<(u64, RemoteModel)>> = Mutex::new(Vec::new());
 /// 设备地址 → 最近一次读到的蓝牙名（离线卡片/重启恢复时仍能显示系统名）。
@@ -8207,6 +8356,80 @@ pub fn live_remote_sessions() -> Vec<(u64, RemoteModel)> {
         .iter()
         .map(|session| (session.address, session.model))
         .collect()
+}
+
+fn note_remembered_remote_address(address: u64) {
+    let address = address & 0xFFFF_FFFF_FFFF;
+    if address == 0 {
+        return;
+    }
+    let mut addresses = REMEMBERED_REMOTE_ADDRESSES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    if !addresses.contains(&address) {
+        addresses.push(address);
+    }
+}
+
+/// 已记住/在线的全部 Chromecast 地址（含 GATT 暂时未连接的已记住设备）。
+/// 供 ETW 按键归属把休眠的 A3 也视为候选，避免它在场时把连接猜给另一支。
+pub fn remembered_cast_addresses() -> Vec<u64> {
+    let mut addresses = REMEMBERED_REMOTE_ADDRESSES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    for (address, model) in live_remote_sessions() {
+        if model == RemoteModel::Chromecast && !addresses.contains(&address) {
+            addresses.push(address);
+        }
+    }
+    addresses.retain(|address| remote_model_for_address(*address) == Some(RemoteModel::Chromecast));
+    addresses.sort_unstable();
+    addresses
+}
+
+/// 应用侧刚为某台 Chromecast 建链/做服务发现：记录为近期连接候选。
+pub(crate) fn note_recent_cast_gatt_activity(address: u64) {
+    let address = address & 0xFFFF_FFFF_FFFF;
+    if address == 0 {
+        return;
+    }
+    let now = Instant::now();
+    let mut entries = RECENT_CAST_GATT_ACTIVITY
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    entries.retain(|(known, at)| {
+        *known != address && now.saturating_duration_since(*at) <= RECENT_CAST_GATT_WINDOW
+    });
+    entries.push((address, now));
+}
+
+fn sole_recent_cast_address_from(
+    entries: &[(u64, Instant)],
+    now: Instant,
+    window: Duration,
+) -> Option<u64> {
+    let mut fresh: Vec<u64> = entries
+        .iter()
+        .filter(|(_, at)| now.saturating_duration_since(*at) <= window)
+        .map(|(address, _)| *address)
+        .collect();
+    fresh.sort_unstable();
+    fresh.dedup();
+    if fresh.len() == 1 {
+        fresh.first().copied()
+    } else {
+        None
+    }
+}
+
+/// 最近 `window` 内只有一个 Chromecast 刚做过 GATT 连接/刷新时返回其地址。
+/// 多个近期地址无法按时间可靠区分，返回 None（宁可等 Raw Input/payload 证据）。
+pub fn sole_recent_cast_connect(window: Duration) -> Option<u64> {
+    let entries = RECENT_CAST_GATT_ACTIVITY
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    sole_recent_cast_address_from(&entries, Instant::now(), window)
 }
 
 fn set_active_remote_address(address: u64, generation: u64, model: RemoteModel) {
@@ -9017,12 +9240,17 @@ fn log_uncached_service_refresh(outcome: Result<usize, PlatformError>) {
 /// 绑定因此拿不到"地址/服务 UUID ↔ ACL 句柄"的证据。这里用新设备对象做
 /// 一次全枚举，实测会产生 Read By Group/Type 的线上响应（spike 轮 6）。
 pub(crate) fn spawn_uncached_service_refresh(address: u64) {
+    let is_cast = remote_model_for_address(address) == Some(RemoteModel::Chromecast);
+    if is_cast {
+        note_recent_cast_gatt_activity(address);
+    }
     let _ = thread::Builder::new()
         .name("gatt-refresh".to_owned())
         .spawn(move || {
             let _serial = GATT_REFRESH_LOCK
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _cast_guard = is_cast.then(|| CastGattDiscoveryGuard::new(address));
             let outcome = perform_uncached_service_refresh(address);
             note_gatt_refresh_done();
             log_uncached_service_refresh(outcome);
@@ -11214,5 +11442,122 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn sole_recent_cast_connect_only_matches_a_single_fresh_address() {
+        let now = Instant::now();
+        let window = RECENT_CAST_GATT_WINDOW;
+        let new_a3 = 0x2CA7_743E_2477u64;
+        let old_a3 = 0x704F_0822_16C3u64;
+        assert_eq!(
+            sole_recent_cast_address_from(&[(new_a3, now)], now, window),
+            Some(new_a3)
+        );
+        assert_eq!(
+            sole_recent_cast_address_from(
+                &[(new_a3, now), (new_a3, now - Duration::from_millis(100))],
+                now,
+                window
+            ),
+            Some(new_a3),
+            "同一地址多次记录仍算单一候选"
+        );
+        assert_eq!(
+            sole_recent_cast_address_from(
+                &[(new_a3, now), (old_a3, now - Duration::from_millis(50))],
+                now,
+                window
+            ),
+            None,
+            "两个近期地址无法按时间可靠区分，不猜"
+        );
+        assert_eq!(
+            sole_recent_cast_address_from(
+                &[
+                    (old_a3, now - window - Duration::from_millis(1)),
+                    (new_a3, now)
+                ],
+                now,
+                window
+            ),
+            Some(new_a3),
+            "过期条目不算近期候选"
+        );
+        assert_eq!(
+            sole_recent_cast_address_from(
+                &[(new_a3, now - window - Duration::from_millis(1))],
+                now,
+                window
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn sole_active_cast_discovery_requires_a_single_in_flight_address() {
+        let new_a3 = 0x2CA7_743E_2477u64;
+        let old_a3 = 0x704F_0822_16C3u64;
+        assert_eq!(sole_active_cast_address_from(&[]), None);
+        assert_eq!(sole_active_cast_address_from(&[new_a3]), Some(new_a3));
+        assert_eq!(
+            sole_active_cast_address_from(&[new_a3, new_a3]),
+            Some(new_a3)
+        );
+        assert_eq!(
+            sole_active_cast_address_from(&[new_a3, old_a3]),
+            None,
+            "并发发现无法按帧归属，不猜"
+        );
+    }
+
+    #[test]
+    fn cast_activity_wakes_only_non_online_links() {
+        assert!(cast_activity_should_wake(ConnectionPhase::Disconnected));
+        assert!(cast_activity_should_wake(ConnectionPhase::Failed));
+        assert!(cast_activity_should_wake(ConnectionPhase::Idle));
+        assert!(cast_activity_should_wake(ConnectionPhase::Suspended));
+        for phase in [
+            ConnectionPhase::Connecting,
+            ConnectionPhase::Discovering,
+            ConnectionPhase::AwaitingCapabilities,
+            ConnectionPhase::Ready,
+            ConnectionPhase::Streaming,
+            ConnectionPhase::Draining,
+            ConnectionPhase::Reconnecting,
+        ] {
+            assert!(!cast_activity_should_wake(phase), "{phase:?}");
+        }
+    }
+
+    #[test]
+    fn cast_etw_activity_assists_paused_recovery_even_right_after_failed_attempt() {
+        let state = Arc::new(Mutex::new(ConnectionSnapshot::default()));
+        let mut backoff = ReconnectBackoff::new(RECONNECT_BASE_DELAY, RECONNECT_MAX_DELAY);
+        let mut recovery = RecoveryBudget::new(
+            AUTO_RECOVERY_WINDOW,
+            AUTO_RECOVERY_MAX_ATTEMPTS,
+            AUTO_RECOVERY_ASSIST_COOLDOWN,
+        );
+        recovery.start_episode(Instant::now());
+        recovery.pause();
+        let mut deadline = None;
+        let preferred = Some("cast-device-id".to_owned());
+        let no_session: Option<BleSession> = None;
+        // 与 hidi 真实按键同源：刚失败的尝试不能把真实 ETW 按键活动误当自身 arrival。
+        assert!(assist_paused_reconnect(
+            &no_session,
+            &preferred,
+            false,
+            &mut recovery,
+            &mut backoff,
+            &mut deadline,
+            &state,
+            Some(Instant::now()),
+            "cast_etw",
+        ));
+        assert!(!recovery.is_paused());
+        assert!(deadline.is_some());
+        assert_eq!(lock(&state).phase, ConnectionPhase::Reconnecting);
     }
 }

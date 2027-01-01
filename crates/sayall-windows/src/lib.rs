@@ -1019,6 +1019,13 @@ impl Default for WindowsPlatform {
             // D2 改绑保持许可：只有 ETW 管线真正接管派发（owner=etw）时才为真；
             // 意图管道只在为真时上报遥控器地址（否则空目标让采集器恢复原生键盘）。
             let d2_rebind_allowed = Arc::new(AtomicBool::new(false));
+            // Chromecast ETW 按键活动唤醒：A3 FW 26.0 按键只走 ETW，没有 Raw
+            // Input/HID arrival，恢复预算耗尽后靠这个回调唤醒 GATT 链路。
+            let cast_wake_runtime = Arc::clone(&runtime);
+            let etw_on_cast_activity: Arc<dyn Fn(Option<u64>) + Send + Sync> =
+                Arc::new(move |address| {
+                    cast_wake_runtime.wake_cast_activity_for(address);
+                });
             let etw_pipeline = Arc::new(rc003_etw_pipeline::PipelineDeps {
                 // 2026-12-05：三键意图（默认开启）。
                 intent: Arc::clone(&three_key_capture_enabled),
@@ -1029,6 +1036,7 @@ impl Default for WindowsPlatform {
                 on_attach: Some(etw_on_attach),
                 key_report_seen: Arc::clone(&bthport_key_report_seen),
                 d2_rebind_allowed: Arc::clone(&d2_rebind_allowed),
+                on_cast_activity: Some(etw_on_cast_activity),
             });
             rc003_etw_pipeline::spawn_from_env(&etw_pipeline);
             // 生产意图通道：本进程持有按 PID 命名的意图管道，采集器校验属主

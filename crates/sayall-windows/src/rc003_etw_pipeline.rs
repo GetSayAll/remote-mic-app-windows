@@ -652,9 +652,73 @@ fn cast_report_shape_prefers_a3(len: usize) -> bool {
     matches!(len, 1 | 2 | 3 | 4 | 5)
 }
 
-/// 未知 ETW 连接的精确 token 解析：优先 Raw Input 刚记录的设备 token，
-/// 其次按负载形态（8 字节旧款 A0 / 小尺寸 A3 HOGP）和 DIS 硬件型号匹配
-/// 尚未分配给其它连接的在线 Chromecast；仍歧义则返回 None 等待下一条证据。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CastTokenCandidate {
+    token: String,
+    hardware: Option<String>,
+    live: bool,
+}
+
+/// 未知 ETW 连接的 token 解析（纯函数）：先看 Raw Input 精确 token，再按报告
+/// 负载形态（8 字节旧款 A0 / 1–5 字节新款 A3 HOGP）与 DIS 硬件型号匹配未分配
+/// 的 Chromecast 候选；证据不足返回 None，等待更多证据，绝不把连接猜给另一支。
+fn resolve_cast_token_from(
+    candidates: &[CastTokenCandidate],
+    assigned: &BTreeSet<String>,
+    payload_hint: Option<usize>,
+    raw_token: Option<&str>,
+) -> Option<String> {
+    if let Some(token) = raw_token {
+        if candidates
+            .iter()
+            .any(|candidate| candidate.live && candidate.token == token)
+        {
+            return Some(token.to_owned());
+        }
+    }
+    let available: Vec<&CastTokenCandidate> = candidates
+        .iter()
+        .filter(|candidate| !assigned.contains(&candidate.token))
+        .collect();
+    if available.is_empty() {
+        return None;
+    }
+    if let Some(len) = payload_hint {
+        let prefer_a3 = cast_report_shape_prefers_a3(len);
+        let mut confident: Vec<&CastTokenCandidate> = Vec::new();
+        let mut unknown: Vec<&CastTokenCandidate> = Vec::new();
+        for candidate in &available {
+            match candidate.hardware.as_deref() {
+                Some(hardware) => {
+                    if hardware.contains("A3") == prefer_a3 {
+                        confident.push(candidate);
+                    }
+                }
+                None => unknown.push(candidate),
+            }
+        }
+        // 已记住但暂未连上 GATT、尚未读到硬件型号的候选可能是任一固件代际：
+        // 它在场时不能把负载形态“唯一匹配”当成确定归属（2027-01-01 真机：
+        // 新款 A3 离线时，旧款 A3 被误当唯一 A3 候选）。已知型号不匹配的
+        // 候选可被报告形态排除，只剩一个“可信/未知”候选时才绑定。
+        let plausible = confident.len() + unknown.len();
+        if plausible == 1 {
+            let chosen = if confident.len() == 1 {
+                confident[0]
+            } else {
+                unknown[0]
+            };
+            return Some(chosen.token.clone());
+        }
+    }
+    if available.len() == 1 {
+        return Some(available[0].token.clone());
+    }
+    None
+}
+
+/// 未知 ETW 连接的精确 token 解析：候选覆盖**已记住 + 在线**的全部 Chromecast
+/// （含 GATT 暂时未连接的休眠设备），避免漏掉休眠遥控器而错绑到另一支。
 fn resolve_cast_token(
     cast_states: &BTreeMap<u16, CastConnection>,
     connection: u16,
@@ -666,51 +730,84 @@ fn resolve_cast_token(
         .filter(|(candidate, _)| **candidate != connection)
         .filter_map(|(_, state)| state.token.clone())
         .collect();
-    let live: Vec<(String, Option<String>)> = crate::ble::live_remote_sessions()
+    let live_tokens: BTreeSet<String> = crate::ble::live_remote_sessions()
         .into_iter()
         .filter(|(_, model)| *model == crate::RemoteModel::Chromecast)
-        .map(|(address, _)| {
-            (
-                crate::remote_target::address_token(address),
-                crate::ble::remote_hardware_model(address).map(|model| model.to_ascii_uppercase()),
-            )
+        .map(|(address, _)| crate::remote_target::address_token(address))
+        .collect();
+    let candidates: Vec<CastTokenCandidate> = crate::ble::remembered_cast_addresses()
+        .into_iter()
+        .map(|address| {
+            let token = crate::remote_target::address_token(address);
+            CastTokenCandidate {
+                live: live_tokens.contains(&token),
+                hardware: crate::ble::remote_hardware_model(address)
+                    .map(|model| model.to_ascii_uppercase()),
+                token,
+            }
         })
         .collect();
-    if let Some(token) = raw_token {
-        if live.iter().any(|(candidate, _)| candidate == token) {
-            return Some(token.to_owned());
-        }
-    }
-    let candidates: Vec<(String, Option<String>)> = live
-        .into_iter()
-        .filter(|(token, _)| !assigned.contains(token))
+    resolve_cast_token_from(&candidates, &assigned, payload_hint, raw_token)
+}
+
+fn cast_token_claimed_by_other(
+    cast_states: &BTreeMap<u16, CastConnection>,
+    connection: u16,
+    token: &str,
+) -> bool {
+    cast_states
+        .iter()
+        .any(|(other, state)| *other != connection && state.token.as_deref() == Some(token))
+}
+
+fn cast_address_token_in_use_by_other(
+    cast_connections: &BTreeMap<u16, [u8; 6]>,
+    connection: u16,
+    token: &str,
+) -> bool {
+    cast_connections.iter().any(|(other, address)| {
+        *other != connection
+            && crate::remote_target::address_token(crate::bthport_etw::address_u64(address))
+                == token
+    })
+}
+
+/// 把 `connection` 绑定到 `token`，并解除其它仍占用同一 token 的连接
+/// （重复 token 会让两支遥控器共用同一套按键映射）。返回被解除的连接。
+fn claim_cast_token(
+    cast_states: &mut BTreeMap<u16, CastConnection>,
+    connection: u16,
+    token: &str,
+) -> Vec<u16> {
+    let displaced: Vec<u16> = cast_states
+        .iter()
+        .filter(|(other, state)| **other != connection && state.token.as_deref() == Some(token))
+        .map(|(other, _)| *other)
         .collect();
-    if candidates.is_empty() {
-        return None;
-    }
-    if let Some(len) = payload_hint {
-        // 8 字节厂商通知是旧款 A0 布局；1–5 字节小报告是新款 A3 HOGP
-        // （FW 26.0 为 1 字节短报告，其它批次为 2–5 字节补零形态）。
-        let prefer_a3 = cast_report_shape_prefers_a3(len);
-        let preferred: Vec<&(String, Option<String>)> = candidates
-            .iter()
-            .filter(|(_, hardware)| match hardware.as_deref() {
-                Some(model) if prefer_a3 => model.contains("A3"),
-                Some(model) => !model.contains("A3"),
-                None => false,
-            })
-            .collect();
-        if preferred.len() == 1 {
-            return Some(preferred[0].0.clone());
+    for other in &displaced {
+        if let Some(state) = cast_states.get_mut(other) {
+            state.token = None;
         }
     }
-    if candidates.len() == 1 {
-        return Some(candidates[0].0.clone());
+    cast_states.entry(connection).or_default().token = Some(token.to_owned());
+    displaced
+}
+
+fn release_displaced_cast_tokens(
+    displaced: &[u16],
+    connection: u16,
+    token: &str,
+    engine: &mpsc::Sender<EngineMessage>,
+) {
+    for other in displaced {
+        crate::ble::gatt_note(format!(
+            "cast_keys action=unbind conn={other} reason=duplicate_token replaced_by={connection}"
+        ));
+        let _ = engine.send(EngineMessage::ReleaseSourceFrom {
+            source: InputSource::Etw,
+            device: token.to_owned(),
+        });
     }
-    // 多候选且没有唯一证据（Discovery 无负载 / 硬件型号未知）时不猜：
-    // 宁可等第一条通知携带负载形态或 Raw Input token 再绑定，也不能把
-    // 两支遥控器绑到同一个活动设备 token（2.0.28 真机两 Home 都开 Chrome 的根因）。
-    None
 }
 
 const FRAME_QUEUE: usize = 4096;
@@ -868,6 +965,10 @@ pub struct PipelineDeps {
     /// D2 改绑保持许可（管线每拍回写）：只有 owner=etw 时才允许意图管道向
     /// 采集器上报遥控器地址保持改绑，否则退化为空目标让采集器恢复键盘。
     pub d2_rebind_allowed: Arc<AtomicBool>,
+    /// Chromecast ETW 按键活动唤醒：`Some(address)` 表示连接有地址证据，
+    /// `None` 表示连接句柄无地址（HOGP 常驻链路重启后收不到 ConnectionComplete），
+    /// 由 BLE 侧唤醒所有暂时离线的 Chromecast 链路（A3 FW 26.0 无 Raw Input wake）。
+    pub on_cast_activity: Option<Arc<dyn Fn(Option<u64>) + Send + Sync>>,
 }
 
 /// Phase 3：生产门控输入——意图 / 授权 / 注册表就绪三者独立记录，
@@ -987,6 +1088,7 @@ fn spawn_pipeline_thread(
                 deps.key_report_seen,
                 etw_sensitive_ready,
                 deps.d2_rebind_allowed,
+                deps.on_cast_activity,
                 keep_alive,
             );
         })
@@ -1088,6 +1190,7 @@ fn run_pipeline(
     key_report_seen: Arc<AtomicBool>,
     mut etw_sensitive_ready: bool,
     d2_rebind_allowed: Arc<AtomicBool>,
+    on_cast_activity: Option<Arc<dyn Fn(Option<u64>) + Send + Sync>>,
     _keep_alive: Option<Arc<EtwSession>>,
 ) {
     let ordinary_requested = etw_ordinary_requested();
@@ -1118,6 +1221,14 @@ fn run_pipeline(
     let mut cast_discoveries: BTreeSet<u16> = BTreeSet::new();
     // 连接句柄 → 对端地址（所有连接；用于判定该连接是否 Chromecast）。
     let mut cast_connections: BTreeMap<u16, [u8; 6]> = BTreeMap::new();
+    let notify_cast_activity = |connection: u16, cast_connections: &BTreeMap<u16, [u8; 6]>| {
+        if let Some(callback) = on_cast_activity.as_ref() {
+            let address = cast_connections
+                .get(&connection)
+                .map(crate::bthport_etw::address_u64);
+            callback(address);
+        }
+    };
     let mut cast_unsupported_logged: u64 = 0;
     let mut cast_unknown_logged: u64 = 0;
     let mut cast_truncated_logged = false;
@@ -1189,16 +1300,15 @@ fn run_pipeline(
                     let token = crate::remote_target::address_token(
                         crate::bthport_etw::address_u64(&address),
                     );
-                    let state = cast_states.entry(connection).or_default();
-                    let newly_bound = state.token.is_none();
-                    let changed = state.token.as_deref() != Some(token.as_str());
-                    if changed {
-                        state.token = Some(token);
-                    }
-                    if newly_bound || changed {
+                    let previous = cast_states
+                        .get(&connection)
+                        .and_then(|state| state.token.clone());
+                    if previous.as_deref() != Some(token.as_str()) {
+                        let displaced = claim_cast_token(&mut cast_states, connection, &token);
                         crate::ble::gatt_note(format!(
                             "cast_keys action=bind conn={connection} source=address"
                         ));
+                        release_displaced_cast_tokens(&displaced, connection, &token, &engine);
                     }
                     continue;
                 }
@@ -1326,28 +1436,84 @@ fn run_pipeline(
             Ok(PipelineEvent::Frame(EtwFrame::CastDiscovery { connection })) => {
                 // Google 键服务发现本身就是 Chromecast 证据（按连接归属，
                 // 与 RC003 绑定互不影响；多支 Chromecast 各自绑定）。
+                // 同时通知 BLE 侧：暂停中的 Chromecast 链路可被这次真实活动唤醒。
+                notify_cast_activity(connection, &cast_connections);
                 if cast_discoveries.insert(connection) {
                     crate::ble::gatt_note(format!("cast_keys notice=discovery conn={connection}"));
                 }
                 let known_address_token = cast_connections.get(&connection).map(|address| {
                     crate::remote_target::address_token(crate::bthport_etw::address_u64(address))
                 });
-                if !cast_states
+                let previous_token = cast_states
                     .get(&connection)
-                    .is_some_and(|state| state.token.is_some())
-                {
-                    let resolved = known_address_token
-                        .or_else(|| resolve_cast_token(&cast_states, connection, None, None));
-                    let state = cast_states.entry(connection).or_default();
-                    state.token = resolved;
-                    if state.token.is_some() {
+                    .and_then(|state| state.token.clone());
+                let duplicated = previous_token.as_deref().is_some_and(|token| {
+                    cast_token_claimed_by_other(&cast_states, connection, token)
+                });
+                if let Some(token) = known_address_token {
+                    if previous_token.as_deref() != Some(token.as_str()) || duplicated {
+                        let displaced = claim_cast_token(&mut cast_states, connection, &token);
                         crate::ble::gatt_note(format!(
-                            "cast_keys action=bind conn={connection} source=discovery"
+                            "cast_keys action=bind conn={connection} source=address"
                         ));
-                    } else {
-                        crate::ble::gatt_note(format!(
-                            "cast_keys notice=awaiting_token conn={connection} source=discovery"
-                        ));
+                        release_displaced_cast_tokens(&displaced, connection, &token, &engine);
+                    }
+                } else if previous_token.is_none() || duplicated {
+                    let mut resolved: Option<(String, &'static str)> = None;
+                    let in_flight = crate::ble::sole_active_cast_gatt_discovery()
+                        .map(|address| (address, "gatt_discovery"))
+                        .or_else(|| {
+                            crate::ble::sole_recent_cast_connect(
+                                crate::ble::RECENT_CAST_GATT_WINDOW,
+                            )
+                            .map(|address| (address, "gatt_connect"))
+                        });
+                    if let Some((address, source)) = in_flight {
+                        let token = crate::remote_target::address_token(address);
+                        if !cast_token_claimed_by_other(&cast_states, connection, &token)
+                            && !cast_address_token_in_use_by_other(
+                                &cast_connections,
+                                connection,
+                                &token,
+                            )
+                        {
+                            resolved = Some((token, source));
+                        }
+                    }
+                    if resolved.is_none() {
+                        if let Some(token) =
+                            resolve_cast_token(&cast_states, connection, None, None)
+                        {
+                            resolved = Some((token, "discovery"));
+                        }
+                    }
+                    match resolved {
+                        Some((token, source)) => {
+                            let displaced = claim_cast_token(&mut cast_states, connection, &token);
+                            crate::ble::gatt_note(format!(
+                                "cast_keys action=bind conn={connection} source={source}"
+                            ));
+                            release_displaced_cast_tokens(&displaced, connection, &token, &engine);
+                        }
+                        None => {
+                            if duplicated {
+                                if let Some(token) = previous_token.as_deref() {
+                                    if let Some(state) = cast_states.get_mut(&connection) {
+                                        state.token = None;
+                                    }
+                                    let _ = engine.send(EngineMessage::ReleaseSourceFrom {
+                                        source: InputSource::Etw,
+                                        device: token.to_owned(),
+                                    });
+                                    crate::ble::gatt_note(format!(
+                                        "cast_keys action=unbind conn={connection} reason=duplicate_token"
+                                    ));
+                                }
+                            }
+                            crate::ble::gatt_note(format!(
+                                "cast_keys notice=awaiting_token conn={connection} source=discovery"
+                            ));
+                        }
                     }
                 }
             }
@@ -1390,6 +1556,9 @@ fn run_pipeline(
                 if known_non_cast {
                     continue;
                 }
+                // 按键报告证明遥控器正在活动：暂停中的 Chromecast 链路立即恢复
+                // （A3 FW 26.0 没有 Raw Input/HID arrival，不能等不到唤醒）。
+                notify_cast_activity(connection, &cast_connections);
                 // 先保留连接状态；token 在解码出边沿后结合 Raw Input/负载/硬件型号解析。
                 let _ = cast_states.entry(connection).or_default();
                 if truncated {
@@ -1471,30 +1640,45 @@ fn run_pipeline(
                         remaining_edges.push(edge);
                     }
                 }
+                let known_address_token = cast_connections.get(&connection).map(|address| {
+                    crate::remote_target::address_token(crate::bthport_etw::address_u64(address))
+                });
                 let previous_token = cast_states
                     .get(&connection)
                     .and_then(|state| state.token.clone());
-                let resolved_token = previous_token.clone().or_else(|| {
-                    resolve_cast_token(
+                let duplicated = previous_token.as_deref().is_some_and(|token| {
+                    cast_token_claimed_by_other(&cast_states, connection, token)
+                });
+                let (resolved_token, bind_source) = if let Some(token) = known_address_token {
+                    (Some(token), Some("address"))
+                } else if let Some(previous) = previous_token.clone().filter(|_| !duplicated) {
+                    (Some(previous), None)
+                } else {
+                    let token = resolve_cast_token(
                         &cast_states,
                         connection,
                         Some(payload.len()),
                         raw_token.as_deref(),
-                    )
-                });
-                if let Some(token) = resolved_token {
-                    if previous_token.as_deref() != Some(token.as_str()) {
-                        if let Some(state) = cast_states.get_mut(&connection) {
-                            state.token = Some(token.clone());
+                    );
+                    let source = token.as_ref().map(|token| {
+                        if raw_token.as_deref() == Some(token.as_str()) {
+                            "hid"
+                        } else {
+                            "payload_model"
                         }
+                    });
+                    (token, source)
+                };
+                if let Some(token) = resolved_token {
+                    let unchanged =
+                        previous_token.as_deref() == Some(token.as_str()) && !duplicated;
+                    if !unchanged {
+                        let displaced = claim_cast_token(&mut cast_states, connection, &token);
                         crate::ble::gatt_note(format!(
                             "cast_keys action=bind conn={connection} source={}",
-                            if raw_token.is_some() {
-                                "hid"
-                            } else {
-                                "payload_model"
-                            }
+                            bind_source.unwrap_or("payload_model")
                         ));
+                        release_displaced_cast_tokens(&displaced, connection, &token, &engine);
                     }
                     if remaining_edges.is_empty() {
                         continue;
@@ -1514,11 +1698,27 @@ fn run_pipeline(
                         crate::chromecast::note_etw_cast_edge(&token, *edge, Instant::now());
                     }
                     send_cast_edges(&remaining_edges, &engine, Some(token.as_str()));
-                } else if !remaining_edges.is_empty() {
-                    crate::ble::gatt_note(format!(
-                        "cast_keys action=skip conn={connection} reason=no_device_token edges={}",
-                        remaining_edges.len()
-                    ));
+                } else {
+                    if duplicated {
+                        if let Some(token) = previous_token.as_deref() {
+                            if let Some(state) = cast_states.get_mut(&connection) {
+                                state.token = None;
+                            }
+                            let _ = engine.send(EngineMessage::ReleaseSourceFrom {
+                                source: InputSource::Etw,
+                                device: token.to_owned(),
+                            });
+                            crate::ble::gatt_note(format!(
+                                "cast_keys action=unbind conn={connection} reason=duplicate_token"
+                            ));
+                        }
+                    }
+                    if !remaining_edges.is_empty() {
+                        crate::ble::gatt_note(format!(
+                            "cast_keys action=skip conn={connection} reason=no_device_token edges={}",
+                            remaining_edges.len()
+                        ));
+                    }
                 }
             }
             // 帧适配器把 Disconnected 归一为 PipelineEvent::Disconnected；
@@ -1631,13 +1831,18 @@ fn run_pipeline(
                             address,
                         ))
                     });
-                    let state = cast_states.entry(connection).or_default();
-                    if state.token.is_none() {
-                        state.token = token;
+                    if let Some(token) = token {
+                        let displaced = claim_cast_token(&mut cast_states, connection, &token);
+                        crate::ble::gatt_note(format!(
+                            "cast_keys action=bind conn={connection} source=reconcile"
+                        ));
+                        release_displaced_cast_tokens(&displaced, connection, &token, &engine);
+                    } else {
+                        cast_states.entry(connection).or_default();
+                        crate::ble::gatt_note(format!(
+                            "cast_keys action=bind conn={connection} source=reconcile"
+                        ));
                     }
-                    crate::ble::gatt_note(format!(
-                        "cast_keys action=bind conn={connection} source=reconcile"
-                    ));
                 }
                 // 切换遥控器时连接完成早于地址发布：按预期地址与观察到的
                 // 连接表对齐绑定（不依赖 discovery，避开采集器过滤窗口）。
@@ -2636,6 +2841,7 @@ mod tests {
                 false,
                 d2_rebind_allowed,
                 None,
+                None,
             );
         });
         fn wait_for(flag: &AtomicBool, expected: bool) {
@@ -2695,6 +2901,7 @@ mod tests {
                 Arc::new(AtomicBool::new(false)),
                 false,
                 d2_rebind_allowed,
+                None,
                 None,
             );
         });
@@ -3028,5 +3235,120 @@ mod tests {
             }
             _ => panic!("expected SourceEdgeFrom"),
         }
+    }
+
+    fn cast_candidate(token: &str, hardware: Option<&str>, live: bool) -> CastTokenCandidate {
+        CastTokenCandidate {
+            token: token.to_owned(),
+            hardware: hardware.map(str::to_owned),
+            live,
+        }
+    }
+
+    #[test]
+    fn resolve_cast_token_does_not_guess_over_offline_a3() {
+        let old_a3 = "704f082216c3";
+        let new_a3 = "2ca7743e2477";
+        let a0 = "47545145a82a";
+        // 新款 A3 已记住但 GATT 暂未连上、硬件型号未知；旧款 A3 与 A0 在线。
+        let candidates = vec![
+            cast_candidate(old_a3, Some("A3"), true),
+            cast_candidate(new_a3, None, false),
+            cast_candidate(a0, Some("A0"), true),
+        ];
+        let empty = BTreeSet::new();
+        assert_eq!(
+            resolve_cast_token_from(&candidates, &empty, Some(1), None),
+            None,
+            "休眠的新款 A3 仍可能是按 1 字节报告的按下者，不能猜给唯一在线的旧款 A3"
+        );
+        assert_eq!(
+            resolve_cast_token_from(&candidates, &empty, Some(8), None),
+            None,
+            "未知硬件型号的离线条目不能当已排除"
+        );
+
+        // 旧款 A3 已被 Raw Input 确认绑定后，剩下的候选唯一 → 可绑定新款 A3。
+        let mut assigned = BTreeSet::new();
+        assigned.insert(old_a3.to_owned());
+        assert_eq!(
+            resolve_cast_token_from(&candidates, &assigned, Some(1), None).as_deref(),
+            Some(new_a3)
+        );
+
+        // 两支 A3 都在线且硬件型号已知、都未分配：仍歧义，不猜。
+        let both_known = vec![
+            cast_candidate(old_a3, Some("A3"), true),
+            cast_candidate(new_a3, Some("A3"), true),
+            cast_candidate(a0, Some("A0"), true),
+        ];
+        assert_eq!(
+            resolve_cast_token_from(&both_known, &empty, Some(1), None),
+            None
+        );
+        // 负载 8 字节优先 A0：A0 唯一 -> 绑定 A0。
+        assert_eq!(
+            resolve_cast_token_from(&both_known, &empty, Some(8), None).as_deref(),
+            Some(a0)
+        );
+    }
+
+    #[test]
+    fn resolve_cast_token_single_a3_and_raw_token_paths() {
+        let old_a3 = "704f082216c3";
+        let a0 = "47545145a82a";
+        let candidates = vec![
+            cast_candidate(old_a3, Some("A3"), true),
+            cast_candidate(a0, Some("A0"), true),
+        ];
+        let empty = BTreeSet::new();
+        assert_eq!(
+            resolve_cast_token_from(&candidates, &empty, Some(1), None).as_deref(),
+            Some(old_a3),
+            "只有一支 A3 时保持原有负载形态绑定行为"
+        );
+        assert_eq!(
+            resolve_cast_token_from(&candidates, &empty, Some(1), Some(old_a3)).as_deref(),
+            Some(old_a3),
+            "Raw Input token 精确匹配在线候选"
+        );
+        assert_eq!(
+            resolve_cast_token_from(&candidates, &empty, None, Some("ffffffffffff")),
+            None,
+            "Raw Input token 不在候选里不得绑定"
+        );
+    }
+
+    #[test]
+    fn claim_cast_token_displaces_duplicate_owner() {
+        let token = "704f082216c3";
+        let mut states: BTreeMap<u16, CastConnection> = BTreeMap::new();
+        states.entry(512).or_default().token = Some(token.to_owned());
+        states.entry(513).or_default().token = Some(token.to_owned());
+        assert!(cast_token_claimed_by_other(&states, 512, token));
+        let displaced = claim_cast_token(&mut states, 513, token);
+        assert_eq!(displaced, vec![512]);
+        assert_eq!(states.get(&512).and_then(|state| state.token.clone()), None);
+        assert_eq!(
+            states
+                .get(&513)
+                .and_then(|state| state.token.clone())
+                .as_deref(),
+            Some(token)
+        );
+        assert!(
+            cast_token_claimed_by_other(&states, 512, token),
+            "被解除的连接再次查询时仍能看到 token 已归另一连接"
+        );
+        assert!(!cast_token_claimed_by_other(&states, 513, token));
+        // 一个连接独占 token 后，另一个连接的绑定不会释放它。
+        assert!(claim_cast_token(&mut states, 514, "2ca7743e2477").is_empty());
+        assert_eq!(
+            states
+                .get(&513)
+                .and_then(|state| state.token.clone())
+                .as_deref(),
+            Some(token)
+        );
     }
 }
