@@ -243,7 +243,7 @@
 5. 重新打开该开关，确认保存成功；退出后再次启动，主面板应自动打开。日志 `terminal_result=passed visible=true reason=open_window_at_launch`。
 6. 在“设置 → 通用”里点“重新运行设置向导”，随后退出并重新启动应用：即使开关处于关闭状态，主面板也必须显示（否则无法完成向导）。日志 `reason=onboarding_active`。
 7. 老配置升级：在已安装旧版本（`settings.json` 无 `open_window_at_launch` 字段）的机器上覆盖安装本版本，首次启动主面板应自动打开，设置页该开关显示开启。
-8. 更新完成路径（开关保持关闭）：用上一版本的安装包启动过一次，再用本版本覆盖安装并启动——主面板**必须**显示，且弹出“无线麦已更新 / 已成功更新到版本 X。/ 好”一次；点“好”关闭后刷新或重开主面板不再弹。日志依次出现 `startup feature=completed_update action=decide ... completed_update=true`、`reason=completed_update`、`startup feature=update_completed action=take terminal_result=passed available=true`。
+8. 更新完成路径（开关保持关闭）：用上一版本的安装包启动过一次，再用本版本覆盖安装并启动——主面板**必须**显示，且弹出“无线麦 SayAll 已更新 / 已成功更新到版本 X。/ 好”一次；点“好”关闭后刷新或重开主面板不再弹。日志依次出现 `startup feature=completed_update action=decide ... completed_update=true`、`reason=completed_update`、`startup feature=update_completed action=take terminal_result=passed available=true`。
 9. 同版本重启（第 8 步之后直接退出再启动）：**不应**再弹更新提示，主面板是否显示回到开关判定（开关关闭则只驻留托盘）；日志 `completed_update=false`、`update_completed action=take ... available=false`。
 10. 降级：安装更低版本并启动，同样**不应**弹更新提示。
 11. 全新安装（无 `launch-state.json` 且无安装证据）首次启动：**不应**弹更新提示（不能把新装误报成“已更新”）。

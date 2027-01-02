@@ -3,7 +3,7 @@ import { onMounted, ref } from "vue";
 import { t } from "../lib/i18n";
 
 /**
- * 「无线麦已更新」提示（2026-10-19，对齐 Mac `showUpdateCompletedAlert`）。
+ * 「无线麦 SayAll 已更新」提示（2026-10-19，对齐 Mac `showUpdateCompletedAlert`）。
  *
  * 只在「本次启动前刚完成更新」时出现一次：版本号由 Rust 侧取走即清空，
  * 页面重新挂载不会再弹。纯展示组件，点「好」或按 Esc 都只发 `close`，
@@ -27,7 +27,7 @@ onMounted(() => {
     aria-labelledby="update-completed-title"
     @cancel.prevent="emit('close')"
   >
-    <h3 id="update-completed-title">{{ t("无线麦已更新") }}</h3>
+    <h3 id="update-completed-title">{{ t("无线麦 SayAll 已更新") }}</h3>
     <p class="update-completed-message" :class="{ 'with-reboot': props.rebootNote }">
       {{ t("已成功更新到版本 {version}。", { version: props.version }) }}
     </p>

@@ -242,6 +242,12 @@ html, body {
   user-select: none;
   -webkit-user-select: none;
 }
+/* showModal 打开的 <dialog> 在 top layer，不继承 body 的 user-select: none，
+   弹窗文字会被拖选；这里单独关闭（弹窗内输入框仍由下方规则保留可选）。 */
+dialog {
+  user-select: none;
+  -webkit-user-select: none;
+}
 input,
 textarea,
 select,

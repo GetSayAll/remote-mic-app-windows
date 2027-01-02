@@ -13,7 +13,7 @@ describe("update completed dialog", () => {
   it("文案与 Mac update.completed.* 同义：标题 + 版本号", () => {
     const wrapper = mount(UpdateCompletedDialog, { props: { version: "1.0.0" } });
 
-    expect(wrapper.get("h3").text()).toBe("无线麦已更新");
+    expect(wrapper.get("h3").text()).toBe("无线麦 SayAll 已更新");
     expect(wrapper.text()).toContain("已成功更新到版本 1.0.0。");
     expect(wrapper.get("button").text()).toBe("好");
   });
