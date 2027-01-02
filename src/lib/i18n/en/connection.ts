@@ -9,6 +9,10 @@ export default {
   "如果多个输入法使用同一个快捷键，按下语音键可能被另一个输入法抢走，甚至切回另一个输入法；请给它们设置不同的快捷键。":
     "If several input methods use the same shortcut, pressing the voice button may be taken over by another input method and even switch back to it. Give them different shortcuts.",
   "Vokie 没有运行：按住遥控器语音键不会唤起它。打开 Vokie 后再试。": "Vokie is not running. Open Vokie and try again.",
+  "Vokie 没有运行": "Vokie is not running",
+  "Typeless 没有运行": "Typeless is not running",
+  "按住遥控器语音键不会唤起它。打开 Vokie 后再试。": "Pressing the remote voice button will not open it. Open Vokie and try again.",
+  "打开 Typeless 后再试。": "Open Typeless and try again.",
   "操作没有完成，请稍后重试": "The action did not complete. Try again later.",
   "连接出现问题，请稍后重试。": "There is a connection problem. Try again later.",
   "遥控器没有响应这台电脑": "The remote is not responding to this PC",
@@ -448,6 +452,7 @@ export default {
   "使用输入法的语音输入时，在输入法设置里打开「全局快捷键」或「全局唤起语音」。":
     "For IME voice input, enable “Global hotkey” or “Global voice activation” in the IME settings.",
   "避免冲突": "Avoid conflicts",
+  "避免冲突：{conflict}": "Avoid conflicts: {conflict}",
   "多个输入法不要设同一个快捷键，否则可能被抢走。":
     "Do not assign the same shortcut to multiple input methods, or another IME may take it over.",
 
@@ -487,6 +492,7 @@ export default {
   "语音快捷键设置": "Voice shortcut settings",
   "语音输入工具设置": "Voice input tool settings",
   "选择常用或自定义语音快捷键": "Choose a common shortcut or add your own",
+  "选择常用或自定义的语音快捷键": "Choose a common shortcut or add your own",
   "固定使用语音快捷键，无需修改": "Fixed voice shortcut; no change needed",
   "固定快捷键，无需修改": "Fixed shortcut; no change needed",
   "常用语音快捷键": "Common voice shortcuts",
@@ -520,6 +526,7 @@ export default {
   "多个语音工具不要设同一个快捷键。":
     "Do not assign the same shortcut to multiple voice tools.",
   "完成语音工具内设置": "Finish setting up the voice tool",
+  "完成语音工具内语音输入设置": "Finish setting up voice input in the voice tool",
   "{name}按住说话快捷键需要与已设置的语音快捷键一致，且不能被其他应用使用":
     "{name}'s hold-to-talk shortcut must match the selected voice shortcut and must not be used by other apps",
   "**快捷键一致**：Vokie 的语音快捷键要与第 3 步一致":
@@ -536,9 +543,31 @@ export default {
     "**Keep it running**: Typeless only responds to the voice button while it is running",
   "**快捷键一致**：语音工具的快捷键要与第 3 步一致":
     "**Same shortcut**: the voice tool's shortcut must match the one selected in step 3",
+  "**快捷键一致**：Vokie 的语音快捷键要与第 2 步一致":
+    "**Same shortcut**: Vokie's voice shortcut must match the one selected in step 2",
+  "**快捷键一致**：将 Typeless 的「语音输入」快捷键改为与第 2 步一致":
+    "**Same shortcut**: change Typeless's “Voice Input” shortcut to match the one selected in step 2",
+  "**快捷键一致**：语音工具的快捷键要与第 2 步一致":
+    "**Same shortcut**: the voice tool's shortcut must match the one selected in step 2",
   "**设置麦克风**：在语音工具里把麦克风选为 **CABLE Output**":
     "**Set the microphone**: select **CABLE Output** as the microphone in your voice tool",
   "**输入法设置**：在输入法设置里打开「全局快捷键」或「全局唤起语音」":
     "**IME settings**: enable “Global hotkey” or “Global voice activation” in the input method settings",
+  "睡眠后自动重连": "Reconnects automatically after sleep",
+  "正在寻找遥控器": "Looking for the remote",
+  "已连接 · 语音已就绪": "Connected · Voice ready",
+  "已连接 {count} 台": "{count} connected",
+  "当前": "Current",
+  "按哪支遥控器（按键或语音），哪支就会成为「当前」设备；「断开」只断这一支，其他遥控器继续工作。":
+    "Press a button or the voice key on a remote to make it the Current device. Disconnect only affects that remote; the others keep working.",
+  "设备未连接": "No device connected",
+  "设备配置会保留。": "Your device settings are kept.",
+  "查找设备": "Find device",
+  "连接过的设备": "Previously connected devices",
+  "这些设备均已连接": "These devices are connected",
+  "还没有连接过的设备。连接后会显示在这里。":
+    "No previously connected devices. New devices will appear here.",
+  "系统名称未知": "System name unknown",
+  "立即重新连接": "Reconnect now",
 
 } as Record<string, string>;

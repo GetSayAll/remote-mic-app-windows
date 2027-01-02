@@ -30,7 +30,7 @@
 | 型号未读回 | 退回蓝牙广播名；未连接时用阶段文案（不显示「连接后显示」这类占位） | 同上 |
 | 语音功能 | 按住说话 / 遥控器语音键 | 连接页 |
 | 按键单响应（2026-12-09 v1） | 不再有逐键「自定义按键」开关或授权弹窗；SayAll 运行时按键只生效一次（无动作键回注原生），未运行时保持原生 | `ButtonsPage.vue` |
-| 移动端连接分区（2026-11-27，2026-12-19 对齐 Mac #1402） | 标题「无线麦 SayAll 移动端」；两行「无线麦 SayAll App」「无线麦 SayAll 微信小程序」；Apple Watch 本版本不显示。App 行标题后为可点击胶囊「下载 iOS 或 Android App」（英文 `Download iOS or Android App`，12px 次要色），点击打开统一下载页 `https://sayall.app/mobile/`（灰色半透明胶囊底 `color-mix(text-secondary 12%)` + 圆角，对齐 Mac）；不再显示「打开 App Store」「下载 Android App」「复制链接」或复制菜单。App 说明分三行显示：「开启连接后，iOS App 会自动查找这台 Windows 电脑。」／「Android App 可在“电脑”页选择这台 Windows 电脑。」／「找不到时，再扫描二维码连接手机 App。」（说明文字 11.5px）；动态连接二维码（alt「手机 App 连接二维码」）标题「用无线麦 SayAll App 连接这台 Windows 电脑」，说明「此二维码仅用于连接这台 Windows 电脑。iOS App 会自动查找；找不到时，再扫描二维码连接手机 App。」，有效期「手机 App 连接二维码短时有效，自动更新。」；小程序说明「微信扫码即可连接，手机和电脑可使用不同网络。」；Android 与 iOS 均支持按键、触控与语音输入，界面不写平台能力限制，也不显示手机麦克风就绪/不可用提示 | `MobileRemoteSection.vue` |
+| 移动端连接分区（2026-11-27，2026-12-19 对齐 Mac #1402） | 标题「无线麦 SayAll 移动端」；两行「无线麦 SayAll App」「无线麦 SayAll 微信小程序」；Apple Watch 本版本不显示。App 行标题后为可点击胶囊「下载 iOS 或 Android App」（英文 `Download iOS or Android App`，12px 次要色），点击打开统一下载页 `https://sayall.app/mobile/`（公开旧布局为灰色半透明胶囊底 `color-mix(text-secondary 12%)` + 圆角，对齐 Mac；连接页 Mac 布局与向导共用主题色胶囊底 `--accent-surface` + 字色 `--accent-text` + 600 字重，2027-01-02 统一）；不再显示「打开 App Store」「下载 Android App」「复制链接」或复制菜单。App 说明分三行显示：「开启连接后，iOS App 会自动查找这台 Windows 电脑。」／「Android App 可在“电脑”页选择这台 Windows 电脑。」／「找不到时，再扫描二维码连接手机 App。」（说明文字 11.5px）；动态连接二维码（alt「手机 App 连接二维码」）标题「用无线麦 SayAll App 连接这台 Windows 电脑」，说明「此二维码仅用于连接这台 Windows 电脑。iOS App 会自动查找；找不到时，再扫描二维码连接手机 App。」，有效期「手机 App 连接二维码短时有效，自动更新。」；小程序说明「微信扫码即可连接，手机和电脑可使用不同网络。」；Android 与 iOS 均支持按键、触控与语音输入，界面不写平台能力限制，也不显示手机麦克风就绪/不可用提示 | `MobileRemoteSection.vue` |
 | 移动端连接状态（2026-11-27，2026-11-28 更新，2026-12-19 更新） | 「尚未开启 / 连接」「正在等待 App / 取消等待」「等待确认 / 取消等待」「已连接 / 取消连接」「等待扫码 / 显示二维码」「手机遥控已连接 / 显示二维码」「点击开通会员功能」（状态字 11.5px）；App 批准弹窗正文「这台手机将连接无线麦 SayAll，代替实体遥控器发送按键。App 支持语音时，也可以发送麦克风声音。请确认手机屏幕上的校验码与下方一致。」；微信小程序弹窗内为「生成二维码 / 等待扫码 / 等待确认 / 已连接 / 二维码已过期 / 已拒绝」，断开按钮写「断开」 | 同上 |
 | 微信小程序连接弹窗（2026-11-28，2026-12-20 去句号） | 标题「无线麦 SayAll 微信小程序」；说明「微信扫码后自动连接，无需输入验证码」；正在创建「正在创建手机遥控会话」「正在确认会员权益并准备云端连接」；等待扫码「等待扫码」「二维码将在 {minutes} 分钟后过期」「二维码短时有效；过期后可以重新生成」；等待确认「等待确认」「正在等待允许“{device}”连接」；已连接「手机遥控已连接」「当前设备：{name}，按键和按住说话已经可用」；未登录「需要登录」「先登录账号；登录后，有 Plus 的手机才能连上这台电脑」「去登录」；未开通 Plus「此连接需要 Plus 会员」「二维码已准备好，开通后即可在手机上连接」「查看 Plus」；过期「连接已过期」「二维码已过期，重新生成一个再扫」；拒绝「已拒绝连接」「已拒绝这次连接」；失败「手机遥控连接失败」及对应失败原因；未开启「尚未开启」「点击重新连接，生成新的临时二维码」；确认弹窗「允许“{device}”连接？」「微信小程序将通过一次性会话控制无线麦，请确认手机上显示的 4 位校验码与下方一致；本次允许不会保存为长期受信任设备」；弹窗文案不使用句号 | `MiniProgramDialog.vue`、`MiniProgramApprovalDialog.vue`、`MobileRemoteSection.vue` |
 | 受信任设备（2026-11-27） | 「{N} 台受信任设备」「清除受信任设备」「清除所有受信任设备？」；说明「当前连接不会中断。下次连接时，需要在电脑上重新允许。」 | 同上 |
@@ -57,7 +57,7 @@
 | 启动行为第二项（设置页「通用」） | 启动时自动打开主面板（对齐 Mac `about.preferences.open_main_window_at_launch`）；悬停提示“关闭后普通启动仅保留托盘入口；更新完成后仍会显示主面板。”；新装与老配置默认开启（2026-10-19 用户定稿「照 Mac 原样」）；通用模块不显示行副标题 | `SettingsPage.vue`、`AppSettings.open_window_at_launch` |
 | 应用语言（设置页「通用」，2026-10-24） | 应用语言；三档「跟随系统」「简体中文」「English」；通用模块不显示行副标题；持久化 `application_language`（`system` / `zh-Hans` / `en`，对齐 Mac `AppLanguage`）；**全界面**跟随语言即时切换：侧栏、六个页面、向导 ①–⑧、弹窗、错误文案、托盘菜单与窗口标题；英文术语对齐 Mac（Routines / Full-key support / App Language / System Default） | `SettingsPage.vue`、`AppSettings.application_language`、`src/lib/language.ts`、`src/lib/i18n.ts`、`src-tauri/src/lib.rs`（`apply_native_language`） |
 | 个性化配置（设置页「通用」，2026-12-09） | 行标题「个性化配置」；按钮「导出配置… / 导入配置…」（顺序对齐 Mac）；悬停提示「导入或导出个性化配置。导入会替换当前设置并立即生效。」；导出成功「配置已导出」、失败「导出失败：无法写入文件」；导入成功「配置已导入并应用」、部分导入「已导入，部分内容未通过检查」（下方列出跳过项：音频设备、自定义应用、语音键设置、不支持的动作、自定义按键未启用的来源）；失败「导入失败：不支持此配置版本」「导入失败：配置文件无效」「没能导入配置，请重试。」；文件格式与 Mac 端通用（见 TODO「个性化配置跨平台对齐」）；导入替换当前按键映射并立即生效；原按键页底栏已删除 | `SettingsPage.vue`、`src-tauri/src/lib.rs`、`src-tauri/src/personalized_configuration.rs` |
-| 更新完成提示（启动时一次性） | 标题「无线麦已更新」、正文「已成功更新到版本 {版本号}。」、按钮「好」（对齐 Mac `update.completed.*`，原样移植）；只在“本次启动前刚完成更新”时出现一次 | `UpdateCompletedDialog.vue`、`launch_state.rs` |
+| 更新完成提示（启动时一次性） | 标题「无线麦 SayAll 已更新」（其中「SayAll」用侧栏左上角字标同款品牌字 Oxanium 600）、正文「已成功更新到版本 {版本号}」（2027-01-02 去掉末尾句号）、按钮「好」（对齐 Mac `update.completed.*`，原样移植；2027-01-02 标题按产品名补 SayAll，弹窗文字不可选中）；只在“本次启动前刚完成更新”时出现一次 | `UpdateCompletedDialog.vue`、`launch_state.rs` |
 | 组合动作（侧边栏页 + 按键页动作分组） | 组合动作；步骤类型写「打开应用」「等待应用」「单键或快捷键」「切换深色模式」「聚焦输入框」「聚焦学习过的输入框」「打开网址」「执行已有组合动作」（对齐 Mac `macro.step.*`；「系统与媒体动作」不再作为新步骤提供，旧数据仍可显示与执行）；「切换深色模式」一次在 Windows 浅色与深色模式之间切换（应用与 Windows 模式一起切换并通知已打开的应用刷新，英文 `Toggle Dark Mode`）；终态写「组合动作执行成功」「组合动作已执行，但无法确认第三方 App 的结果」「组合动作已取消」「组合动作执行超时」等（对齐 Mac `macro.status.execution.*`） | `MacrosPage.vue`、`ButtonsPage.vue`、`src/lib/bridge.ts`（`macroActionLabel` / `macroTerminalLabel` / `macroStepSummary`）、`sayall-windows::system_appearance` |
 | 组合动作 · 本机脚本步骤（2026-12-20） | 步骤类型「PowerShell 脚本」「批处理脚本」；开关「启用本机脚本」；编辑器「解释器」「Windows PowerShell」「PowerShell 7」「命令提示符」「脚本以你的用户权限运行。授权前请确认下方全部内容。」「读取脚本文件」「授权此脚本」「已授权当前内容」；授权指引标题「测试前需先授权脚本」及按页面命名的三步说明；折叠结果「PowerShell 脚本结果 / 批处理脚本结果 · 成功/失败 · 退出码 N · 输出 N 行 / 无输出 · 第 N 遍失败/已超时/已取消 · 输出已截断，仅显示前 64 KB」；状态文案「脚本未授权」「脚本退出码非 0」「脚本执行超时」「脚本无法启动」「脚本已取消」（不显示内部英文标识） | `MacrosPage.vue`、`MacroScriptResultDisclosure.vue`、`src/lib/bridge.ts`、`src/lib/i18n/en/macros.ts` |
 | 注册应用选择器（按键页 / 组合动作页 / 「聚焦与翻页」页面的「添加应用」弹窗） | 标题写「选择应用」；两个入口写「本机扫描」「程序选择」；确认按钮写「添加应用」；清空写「取消选择」；已加入应用库的条目显示「已添加」；单选锁定提示「已选择应用。要重新选择，请先取消下方已选择的应用。」。已选择区域只显示名称和来源，不显示路径；空态不显示路径说明；左下角不显示确认提示。一次只能选择一个应用 | `RegisteredAppsDialog.vue`、`src/lib/i18n/en/common.ts` |
@@ -555,7 +555,7 @@ ATVV、GATT / BLE / 无线电、内核 / 驱动、进程 / 端口 / 边沿、会
   不区分“登录自启”与“手动启动”，与 Mac `openMainWindowAtLaunch` 同义。未完成首次设置时
   无论开关如何都显示主面板（否则用户没有入口完成向导）。从托盘图标 / 托盘菜单「显示主界面」/
   再次启动应用打开主面板，不受该设置影响。**已移植**：Mac 在“本次启动前刚完成更新”时
-  强制显示一次主面板，并弹「无线麦已更新 / 已成功更新到版本 X。/ 好」；Windows 用
+  强制显示一次主面板，并弹「无线麦 SayAll 已更新 / 已成功更新到版本 X / 好」；Windows 用
   `launch-state.json` 记录上次启动的版本（不写 `settings.json`，避免安装生命周期测试的
   字节级哈希被打破），更新后的首次启动强制显示主面板并弹一次，同版本重启与降级不弹。
   记录：`Testing/WindowsRC003Preview.md` 用例十六。
@@ -1029,7 +1029,7 @@ ATVV、GATT / BLE / 无线电、内核 / 驱动、进程 / 端口 / 边沿、会
   VB 已装但端点未出现时写“重启一次就能用了”；VB 已就绪时只提示按键待重启。
   ② 第②步在未重启且 Raw Input 为 awaiting 时不再走“重置/重新配对”修复卡，
   改引导先装 VB-CABLE 再一起重启。③ 老用户覆盖安装/应用内升级后，主界面所有
-  页面顶部显示同一套联合横幅；「无线麦已更新」弹窗补一句待重启说明；按键页原
+  页面顶部显示同一套联合横幅；「无线麦 SayAll 已更新」弹窗补一句待重启说明；按键页原
   hint 保留。④ 安装器 VB-CABLE 弹框补一句“这一次重启也会让遥控器按键一并
   生效”；重启标记改为三项配置任一不满足即落下。⑤ 已装 VB-CABLE 但端点未出现时，
   第③步和连接页改说“已经装好，重启一次后出现”，不再让用户重复安装；第②步
@@ -1206,3 +1206,9 @@ ATVV、GATT / BLE / 无线电、内核 / 驱动、进程 / 端口 / 边沿、会
 - 2026-12-21（按键页外层按键卡 80px、动作格间距 2px）：`.mapping-card` 高度 81→80px（`CARD_HEIGHT` 80px），`.mapping-cells` 间距 3→2px（动作格 43.5px）。落点：`src/styles.css`、`src/pages/ButtonsPage.vue`、`src/pages/ButtonsPage.styles.test.ts`。
 - 2026-12-21（按键页 TV 键在键位方案提示下显示不全）：根因是卡片中心固定、降高仅按半高生效且提示行占高约 20px；`CARD_GAP_EXTRA` 5→2px（画布高 582px）、`CARD_CENTER_OFFSET` 2→1px，800 高窗口下 TV 卡底距内容区底约 8px 且无滚动。落点：`src/pages/ButtonsPage.vue`、`src/styles.css`、`src/pages/ButtonsPage.styles.test.ts`。
 - 2026-12-21（未重启不再死键 + 向导②解除重启阻断）：未重启时 D2 不改绑、保持原生键盘（普通按键可用，映射暂时与原生双发；返回/音量键与单响应等真重启后生效）；向导②移除「按键要等重启一次电脑后生效」阻断卡与门禁特判，不再逼用户先重启（唯一一次重启留给 VB-CABLE 就绪）。顶部联合提示统一去掉「重启前按键不能用」，改为「重启前普通按键可以先正常使用/继续设置」；`reboot-only` 标题改为「重启一次电脑后按键功能更完整」，正文改为「重启一次电脑后，遥控器的返回、音量键才会生效，按键也只会执行一次；现在普通按键可以先正常使用，语音不受影响。（用开始菜单里的「重启」，不要选「关机」）」。落点：`crates/sayall-windows/src/rc003_etw_pipeline.rs`、`src/lib/setup-readiness.ts`、`src/onboarding/steps/RemoteStep.vue`、`src/pages/OnboardingPage.vue`、`src/lib/i18n/en/onboarding.ts`、`src/lib/i18n/en/common.ts`。
+- 2027-01-02（截图反馈）：
+  - 更新完成弹窗标题「无线麦已更新」改为「无线麦 SayAll 已更新」；根因 `showModal()` 的 `<dialog>` 位于 top layer、不继承 `body` 的 `user-select: none`，全局补 `dialog { user-select: none }`（弹窗内输入框例外仍可选）。落点：`src/components/UpdateCompletedDialog.vue`、`src/lib/i18n/en/common.ts`、`src/styles.css`、`src/styles.test.ts`。
+  - 连接页（Mac 布局）「下载 iOS 或 Android App」胶囊改为与向导一致的主题色（底 `--accent-surface` / 字 `--accent-text` / 600 字重，悬停 `--accent-surface-strong`）；样式收进共享组件 `mac-style` 变体，向导移除重复覆盖。落点：`src/components/MobileRemoteSection.vue`、`src/styles.test.ts`、私有 `MobileOnboardingStep.vue`。
+  - 更新完成弹窗标题里的「SayAll」改用侧栏左上角字标同款品牌字（`--font-brand` Oxanium 600），中文与其余文案保持原字体/字重。落点：`src/components/UpdateCompletedDialog.vue`、`src/styles.test.ts`。
+  - 更新完成弹窗正文去掉末尾句号：「已成功更新到版本 {版本号}。」→「已成功更新到版本 {版本号}」。落点：`src/components/UpdateCompletedDialog.vue`、`src/lib/i18n/en/common.ts`、`src/components/UpdateCompletedDialog.test.ts`。
+  - 语音输入页（仅 Windows）改为三步三栏横向布局（对齐 Mac 三栏结构，保留 Windows 文案与操作，不改业务逻辑）：① 选择语音输入工具（副标题「选择要用的语音工具」；工具卡名称 + 说明 + 状态徽标 已打开/未打开/未安装；选中的已安装应用工具挂「官网」；未安装或通用工具在卡下提示「下载并安装你喜欢的语音输入工具，装好后打开它 / 切换到该输入法。」）｜② 语音快捷键设置（副标题「选择常用或自定义的语音快捷键」+「避免冲突：…」；「自定义」按钮视觉带＋；语音输入工具时下方为自动切换输入法卡）｜③ 语音输入工具设置（副标题「完成语音工具内语音输入设置」；一次性设置 / 每次使用两段间距 14px、无分隔横线）。原「设置前的提示」步取消：状态/操作卡与冲突提示移到第 1 栏，避免冲突改为第 2 栏副标题；一次性设置文案改为「与第 2 步一致」；状态卡徽标统一「已打开 / 未打开 / 未安装」（不再显示「已安装」）。落点：`src/pages/VoiceInputPage.vue`、`src/lib/i18n/en/connection.ts`、`src/pages/ConnectionPage.test.ts`、`src/pages/VoiceInputPage.styles.test.ts`。

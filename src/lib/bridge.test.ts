@@ -379,6 +379,56 @@ describe("phone remote button titles", () => {
     }
   });
 
+  it("switching active remote resyncs mobile button titles immediately", async () => {
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    const snapshot = {
+      availability: "available",
+      membership: "active",
+      ios: { state: "waiting", expiresAt: null, deviceName: null, qrCode: null },
+      web: { state: "idle", expiresAt: null, deviceName: null, miniProgramCode: null },
+      trustedDeviceCount: 0,
+      approval: null,
+      webApproval: null,
+    };
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      switch (command) {
+        case "list_preset_apps":
+          return [{ id: "sayall", name: "无线麦 SayAll", installed: true }];
+        case "get_combined_actions":
+          return { formatVersion: 1, definitions: [] };
+        case "common_phrase_panel_available":
+          return true;
+        case "get_effective_button_mappings":
+          return {
+            enabled: true,
+            actions: { home: { single: { type: "open_app", target: "sayall" } } },
+          };
+        case "start_phone_remote_ios":
+        case "stop_phone_remote_ios":
+          return snapshot;
+        case "set_active_remote_device":
+          return { phase: "ready" };
+        default:
+          return undefined;
+      }
+    });
+    const fresh = await import("./bridge");
+    try {
+      await fresh.startPhoneRemoteIos();
+      const before = vi
+        .mocked(invoke)
+        .mock.calls.filter(([command]) => command === "set_phone_remote_button_titles").length;
+      await fresh.setActiveRemoteDevice("remote-2");
+      const after = vi
+        .mocked(invoke)
+        .mock.calls.filter(([command]) => command === "set_phone_remote_button_titles").length;
+      expect(after).toBeGreaterThan(before);
+      expect(invoke).toHaveBeenCalledWith("set_active_remote_device", { deviceId: "remote-2" });
+    } finally {
+      await fresh.stopPhoneRemoteIos();
+    }
+  });
+
   it("retries only the failed cache source on the next prime", async () => {
     (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
     let macroAttempts = 0;

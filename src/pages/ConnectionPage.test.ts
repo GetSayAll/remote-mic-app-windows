@@ -193,6 +193,11 @@ const mocks = vi.hoisted(() => ({
   endpoints: [] as AudioEndpoint[],
   captureEdgeHandler: null as ShortcutCaptureHandler | null,
   getConnectionSnapshot: vi.fn(),
+  getRemoteDevicesSnapshot: vi.fn(),
+  disconnectRemoteDevice: vi.fn(),
+  setActiveRemoteDevice: vi.fn(),
+  connectRemote: vi.fn(),
+  scanPairedRemotes: vi.fn(),
   getAudioSnapshot: vi.fn(),
   listAudioEndpoints: vi.fn(),
   selectAudioEndpoint: vi.fn(),
@@ -239,6 +244,11 @@ vi.mock("../lib/bridge", async (importOriginal) => {
   return {
     ...original,
     getConnectionSnapshot: mocks.getConnectionSnapshot,
+    getRemoteDevicesSnapshot: mocks.getRemoteDevicesSnapshot,
+    disconnectRemoteDevice: mocks.disconnectRemoteDevice,
+    setActiveRemoteDevice: mocks.setActiveRemoteDevice,
+    connectRemote: mocks.connectRemote,
+    scanPairedRemotes: mocks.scanPairedRemotes,
     getAudioSnapshot: mocks.getAudioSnapshot,
     listAudioEndpoints: mocks.listAudioEndpoints,
     selectAudioEndpoint: mocks.selectAudioEndpoint,
@@ -285,6 +295,13 @@ beforeEach(() => {
   mocks.getVbCableServiceInstalled.mockResolvedValue(false);
   mocks.saveOtherVoiceShortcut.mockImplementation(async (hotkey) => hotkey);
   mocks.getVoiceToolHotkey.mockResolvedValue(null);
+  mocks.getRemoteDevicesSnapshot.mockResolvedValue([]);
+  mocks.disconnectRemoteDevice.mockResolvedValue(emptyConnection);
+  mocks.setActiveRemoteDevice.mockResolvedValue(emptyConnection);
+  mocks.connectRemote.mockReset();
+  mocks.connectRemote.mockResolvedValue(emptyConnection);
+  mocks.scanPairedRemotes.mockReset();
+  mocks.scanPairedRemotes.mockResolvedValue([]);
   mocks.setVoiceToolHotkey.mockImplementation(async (_tool, keys) => keys);
   mocks.getVoiceCustomShortcuts.mockResolvedValue([]);
   mocks.setVoiceCustomShortcuts.mockImplementation(async (shortcuts) => shortcuts);
@@ -431,6 +448,9 @@ describe("VB-CABLE first-launch guidance", () => {
         batteryLevel: 80,
       };
       mocks.getConnectionSnapshot.mockResolvedValue(connected);
+      mocks.getRemoteDevicesSnapshot.mockResolvedValue([
+        { deviceId: "remote-1", token: "token-1", active: true, connection: connected },
+      ]);
       return mount(ConnectionPage, {
         props: {
           runtime: {
@@ -454,15 +474,13 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(columns[0].children[0].classList.contains("connection-remote-card")).toBe(true);
     expect(columns[0].children[1].classList.contains("connection-device-card")).toBe(true);
     expect(columns[1].children[0].classList.contains("mobile-remote-card")).toBe(true);
-    expect(rc003.find(".connection-remote-card .remote-photo-frame img").attributes("src"))
-      .toBe("/RC003-remote-photo@2x.webp");
+    expect(rc003.find(".connection-remote-card .remote-device-title").text()).toContain("2 Pro");
     expect(rc003.find(".setup-card").exists()).toBe(false);
     rc003.unmount();
 
     const rc001 = mounted("rc001");
     await flushPromises();
-    expect(rc001.find(".connection-remote-card .remote-photo-frame img").attributes("src"))
-      .toBe("/RC001-remote-photo@2x.webp");
+    expect(rc001.find(".connection-remote-card .remote-device-title").text()).toContain("小米蓝牙语音遥控器 2");
     rc001.unmount();
   });
 
@@ -474,6 +492,9 @@ describe("VB-CABLE first-launch guidance", () => {
   ] as const)("reports %s accurately in the overview (absent=%s)", async (phase, remoteAbsent, message) => {
     const connection = { ...emptyConnection, phase, remoteAbsent };
     mocks.getConnectionSnapshot.mockResolvedValue(connection);
+    mocks.getRemoteDevicesSnapshot.mockResolvedValue([
+      { deviceId: "remote-1", token: "token-1", active: true, connection },
+    ]);
     const wrapper = mount(ConnectionPage, {
       props: {
         runtime: { ...runtime, platform: { ...runtime.platform, connection } },
@@ -485,7 +506,7 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(status.text()).toContain(message);
     expect(status.text()).not.toContain("遥控器已连接");
     expect(status.find(".tone-success").exists()).toBe(false);
-    expect(wrapper.find(".remote-summary .status-action").exists()).toBe(true);
+    expect(wrapper.get(".connection-remote-card .remote-device-action").text()).toBe("断开");
     wrapper.unmount();
   });
 
@@ -516,16 +537,23 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
-  it("uses one aligned status icon per remote status line", async () => {
+  it("shows a status dot in each connected remote device card", async () => {
+    const connected = {
+      ...emptyConnection,
+      phase: "ready" as const,
+      remoteName: "小米蓝牙语音遥控器 2 Pro",
+      remoteModel: "rc003" as const,
+      batteryLevel: 80,
+    };
+    mocks.getConnectionSnapshot.mockResolvedValue(connected);
+    mocks.getRemoteDevicesSnapshot.mockResolvedValue([
+      { deviceId: "remote-1", token: "token-1", active: true, connection: connected },
+    ]);
     const wrapper = mount(ConnectionPage, { props: { runtime, connectionLayout: "private" } });
     await flushPromises();
 
-    const remoteLines = wrapper.findAll(".remote-status-line");
-    expect(remoteLines.length).toBeGreaterThan(0);
-    for (const line of remoteLines) {
-      expect(line.find("svg.remote-status-icon").exists()).toBe(true);
-      expect(line.find(".status-dot").exists()).toBe(false);
-    }
+    const card = wrapper.get(".remote-device-card");
+    expect(card.find(".device-status .status-dot").exists()).toBe(true);
     const audioHeading = wrapper.get(".status-heading");
     expect(audioHeading.find(".status-dot").exists()).toBe(true);
     expect(audioHeading.find("strong").exists()).toBe(true);
@@ -740,22 +768,29 @@ describe("VB-CABLE first-launch guidance", () => {
       voicePage.findAll(".setup-step .step-head-copy strong").map((node) => node.text()),
     ).toEqual([
       "选择语音输入工具",
-      "设置前的提示",
       "语音快捷键设置",
       "语音输入工具设置",
     ]);
     expect(
       voicePage.findAll(".setup-step .step-head-copy .col-subtitle").map((node) => node.text()),
     ).toEqual([
-      "下载安装后切换语音输入法",
-      "选择常用或自定义语音快捷键",
-      "完成语音工具内设置",
+      "选择要用的语音工具",
+      "选择常用或自定义的语音快捷键",
+      "避免冲突：多个输入法不要设同一个快捷键，否则可能被抢走。",
+      "完成语音工具内语音输入设置",
     ]);
-    // 第 1 步只保留三个工具名称，不显示副标题和卡片说明。
+    // 三步三栏横版：第 1 栏工具卡带说明与状态徽标；默认选中「语音输入工具」，不显示官网。
     const step1 = stepSection(voicePage, "tools");
-    expect(step1.find(".col-subtitle").exists()).toBe(false);
-    expect(step1.find(".tool-card small").exists()).toBe(false);
-    expect(step1.find(".tool-status-badge").exists()).toBe(false);
+    expect(step1.find(".col-subtitle").text()).toBe("选择要用的语音工具");
+    expect(step1.findAll(".tool-card-desc").map((node) => node.text())).toEqual([
+      "按住发送；沿用当前语音键",
+      "流式显示",
+      "遥控器按住说话，移动端支持点按",
+    ]);
+    expect(step1.findAll(".tool-card .tool-status-badge").map((node) => node.text())).toEqual([
+      "已打开",
+      "未打开",
+    ]);
     expect(step1.find(".tool-website-link").exists()).toBe(false);
     expect(connectionPage.find(".setup-card").exists()).toBe(false);
     expect(connectionPage.find(".tool-card").exists()).toBe(false);
@@ -778,7 +813,7 @@ describe("VB-CABLE first-launch guidance", () => {
       expect(wrapper.find(".voice-connection-hint").exists()).toBe(false);
       expect(wrapper.text()).not.toContain("还没有连接遥控器");
       expect(wrapper.find(".voice-numbered-steps").exists()).toBe(true);
-      expect(wrapper.findAll(".col-subtitle").at(-1)!.text()).toBe("完成语音工具内设置");
+      expect(wrapper.findAll(".col-subtitle").at(-1)!.text()).toBe("完成语音工具内语音输入设置");
       wrapper.unmount();
     }
   });
@@ -851,7 +886,7 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(wrapper.find(".voice-switch-hint").exists()).toBe(false);
     const steps = wrapper.findAll(".voice-numbered-steps")[0];
     expect(steps.findAll("li").map((item) => item.text())).toEqual([
-      "1.快捷键一致：语音工具的快捷键要与第 3 步一致",
+      "1.快捷键一致：语音工具的快捷键要与第 2 步一致",
       "2.设置麦克风：在语音工具里把麦克风选为 CABLE Output",
       "3.输入法设置：在输入法设置里打开「全局快捷键」或「全局唤起语音」",
     ]);
@@ -1086,7 +1121,8 @@ describe("VB-CABLE first-launch guidance", () => {
     await flushPromises();
 
     for (const card of wrapper.findAll(".tool-card")) {
-      expect(card.attributes("disabled")).toBeDefined();
+      expect(card.attributes("aria-disabled")).toBe("true");
+      expect(card.attributes("tabindex")).toBeUndefined();
     }
     await wrapper.findAll(".tool-card")[1].trigger("click");
     await flushPromises();
@@ -1110,18 +1146,73 @@ describe("VB-CABLE first-launch guidance", () => {
 
     const order = wrapper.findAll(".tool-card strong").map((node) => node.text());
     expect(order).toEqual(["语音输入工具", "Vokie", "Typeless"]);
-    expect(wrapper.find(".tool-card small").exists()).toBe(false);
+    expect(wrapper.findAll(".tool-card-desc").map((node) => node.text())).toEqual([
+      "按住发送；沿用当前语音键",
+      "流式显示",
+      "遥控器按住说话，移动端支持点按",
+    ]);
     expect(wrapper.findAll(".tool-card").map((card) => card.attributes("title"))).toEqual([
       "按住发送；沿用当前语音键",
       "流式显示",
       "遥控器按住说话，移动端支持点按",
     ]);
-    expect(wrapper.find(".tool-card .tool-status-badge").exists()).toBe(false);
+    expect(wrapper.findAll(".tool-card .tool-status-badge").map((node) => node.text())).toEqual([
+      "已打开",
+      "未打开",
+    ]);
     expect(wrapper.find(".tool-card .tool-website-link").exists()).toBe(false);
     expect(selectedToolCard(wrapper)).toBe("语音输入工具");
     // 2026-12-05：该名称已停用，连接页不再出现任何相关开关或文案。
     expect(wrapper.find(".capture-switch").exists()).toBe(false);
     expect(wrapper.text()).not.toContain("支持更多输入工具");
+    wrapper.unmount();
+  });
+
+  it("工具卡上的官网链接只打开官网，不切换工具；未安装的已选工具不显示官网", async () => {
+    mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
+    const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
+    await flushPromises();
+
+    await wrapper
+      .findAll(".tool-card")
+      .find((card) => card.text().includes("Vokie"))!
+      .trigger("click");
+    await flushPromises();
+    const siteLink = wrapper.find(".tool-card.selected .tool-website-link");
+    expect(siteLink.text()).toBe("官网");
+    mocks.setVoiceInputTool.mockClear();
+    mocks.openVokieHomepage.mockClear();
+    await siteLink.trigger("click");
+    await flushPromises();
+    expect(mocks.openVokieHomepage).toHaveBeenCalledOnce();
+    expect(mocks.setVoiceInputTool).not.toHaveBeenCalled();
+    expect(selectedToolCard(wrapper)).toBe("Vokie");
+    wrapper.unmount();
+
+    mocks.getTypelessInstallation.mockResolvedValue({ installed: false, running: false });
+    mocks.getVoiceInputTool.mockResolvedValue("typeless");
+    const installedMissing = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
+    await flushPromises();
+    expect(installedMissing.find(".tool-card.selected .tool-website-link").exists()).toBe(false);
+    // 未安装状态卡仍保留官网入口（下载路径）。
+    expect(installedMissing.find(".voice-tool-status-card .tool-website-link").text()).toBe("官网");
+    installedMissing.unmount();
+  });
+
+  it("键盘回车 / 空格可选中有键盘焦点的工具卡", async () => {
+    const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
+    await flushPromises();
+    const vokie = wrapper
+      .findAll(".tool-card")
+      .find((card) => card.text().includes("Vokie"))!;
+    expect(vokie.attributes("tabindex")).toBe("0");
+    expect(vokie.attributes("role")).toBe("button");
+    expect(vokie.attributes("aria-pressed")).toBe("false");
+    await vokie.trigger("keydown.enter");
+    await flushPromises();
+    expect(mocks.setVoiceInputTool).toHaveBeenLastCalledWith("vokie");
+    expect(selectedToolCard(wrapper)).toBe("Vokie");
+    expect(vokie.attributes("aria-pressed")).toBe("true");
     wrapper.unmount();
   });
 
@@ -1226,20 +1317,19 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(selectedToolCard(wrapper)).toBe("Typeless");
     expect(wrapper.find(".voice-input-subtitle").text()).toBe("遥控器按住说话，移动端支持点按");
 
-    const tips = stepSection(wrapper, "tips");
-    expect(tips.find(".col-subtitle").text()).toBe("下载安装后打开 Typeless");
-    expect(tips.text()).toContain("Vokie 正在运行");
-    expect(tips.text()).toContain("会抢走 Typeless 的语音键");
-    expect(tips.findAll(".voice-tip-row strong").map((node) => node.text())).toEqual([
-      "避免冲突",
-    ]);
-    expect(tips.text()).not.toContain("下载并安装你喜欢的语音输入工具");
-    expect(tips.text()).not.toContain("Typeless 使用点按触发");
-    expect(tips.text()).not.toContain("Typeless 的「语音输入」快捷键要与第 3 步一致。");
-    expect(tips.text()).not.toContain("当前快捷键");
+    const tools = stepSection(wrapper, "tools");
+    expect(tools.text()).toContain("Vokie 正在运行");
+    expect(tools.text()).toContain("会抢走 Typeless 的语音键");
+    expect(tools.find(".voice-download-hint").exists()).toBe(false);
+    expect(tools.text()).not.toContain("Typeless 使用点按触发");
+    expect(tools.text()).not.toContain("Typeless 的「语音输入」快捷键要与第 2 步一致。");
+    expect(tools.text()).not.toContain("当前快捷键");
 
     const shortcuts = stepSection(wrapper, "shortcuts");
-    expect(shortcuts.find(".col-subtitle").text()).toBe("选择常用或自定义语音快捷键");
+    expect(shortcuts.findAll(".col-subtitle").map((node) => node.text())).toEqual([
+      "选择常用或自定义的语音快捷键",
+      "避免冲突：多个语音工具不要设同一个快捷键。",
+    ]);
     expect(shortcuts.find(".step-head-title-line .hotkey-help-button").exists()).toBe(false);
     expect(shortcuts.find(".voice-shortcut-panel-head .hotkey-help-button").exists()).toBe(false);
     expect(shortcuts.find(".hotkey-help-panel").exists()).toBe(false);
@@ -1256,17 +1346,17 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(shortcuts.text()).not.toContain("遥控器按住说话时，会自动转换成两次点按。");
     expect(shortcuts.text()).not.toContain("固定使用上面的快捷键");
     expect(shortcuts.find(".voice-ime-auto-card").exists()).toBe(false);
-    expect(shortcuts.find(".voice-step3-grid").classes()).toContain("voice-step3-single");
 
-    // 安装/运行状态与官网入口位于第 2 步，不再放在第 4 步。
-    expect(tips.find(".voice-tool-status-card").exists()).toBe(true);
-    expect(tips.find(".tool-website-link").text()).toBe("官网");
+    // 状态卡与工具卡徽标同在第 1 栏；官网入口挂在选中的已安装工具卡上。
+    expect(tools.find(".voice-tool-status-card").exists()).toBe(true);
     const selectedCard = wrapper.find(".tool-card.selected");
-    expect(selectedCard.find(".tool-status-badge").exists()).toBe(false);
+    expect(selectedCard.find(".tool-website-link").text()).toBe("官网");
+    expect(selectedCard.find(".tool-status-badge").text()).toBe("未打开");
     const setup = stepSection(wrapper, "tool-setup");
-    expect(setup.find(".col-subtitle").text()).toBe("完成语音工具内设置");
-    const statusCard = tips.find(".voice-tool-status-card");
-    expect(statusCard.find(".tool-status-badge").text()).toBe("已安装");
+    expect(setup.find(".col-subtitle").text()).toBe("完成语音工具内语音输入设置");
+    const statusCard = tools.find(".voice-tool-status-card");
+    expect(statusCard.find(".tool-status-badge").text()).toBe("未打开");
+    expect(statusCard.find(".tool-status-badge").classes()).toContain("danger");
     expect(statusCard.find(".voice-tool-open-button").text()).toBe("打开 Typeless");
     expect(statusCard.find(".voice-tool-open-button").classes()).toContain("warning");
     expect(statusCard.find(".voice-tool-recheck-button").text()).toBe("重新检查");
@@ -1277,7 +1367,7 @@ describe("VB-CABLE first-launch guidance", () => {
     const lists = setup.findAll(".voice-numbered-steps");
     expect(lists).toHaveLength(2);
     expect(lists[0].findAll("li").map((item) => item.text())).toEqual([
-      "1.快捷键一致：将 Typeless 的「语音输入」快捷键改为与第 3 步一致",
+      "1.快捷键一致：将 Typeless 的「语音输入」快捷键改为与第 2 步一致",
       "2.设置麦克风：在 Typeless 里选 CABLE Output",
       "3.保持运行：Typeless 运行时才能响应语音键",
     ]);
@@ -1307,7 +1397,7 @@ describe("VB-CABLE first-launch guidance", () => {
         .find((card) => card.text().includes("Typeless"))!
         .trigger("click");
       await flushPromises();
-      expect(wrapper.find(".voice-tool-status-card .tool-status-badge").text()).toBe("已安装");
+      expect(wrapper.find(".voice-tool-status-card .tool-status-badge").text()).toBe("未打开");
 
       await wrapper.find(".voice-tool-open-button").trigger("click");
       await flushPromises();
@@ -1317,7 +1407,7 @@ describe("VB-CABLE first-launch guidance", () => {
       mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
       await vi.advanceTimersByTimeAsync(1500);
       await flushPromises();
-      expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').text()).toBe("已打开");
+      expect(wrapper.find('.setup-step[data-step="tools"] .voice-tool-status-card .tool-status-badge').text()).toBe("已打开");
       expect(wrapper.find(".voice-tool-status-card .tool-status-badge").text()).toBe("已打开");
       expect(wrapper.find(".voice-tool-open-button").classes()).not.toContain("warning");
       expect(wrapper.text()).not.toContain("Typeless 已在运行");
@@ -1338,22 +1428,24 @@ describe("VB-CABLE first-launch guidance", () => {
       .trigger("click");
     await flushPromises();
     expect(wrapper.find(".voice-input-subtitle").text()).toBe("请先安装「Typeless」");
-    expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').text()).toBe("未安装");
-    expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').classes()).toContain("neutral");
+    expect(wrapper.find('.setup-step[data-step="tools"] .voice-tool-status-card .tool-status-badge').text()).toBe("未安装");
+    expect(wrapper.find('.setup-step[data-step="tools"] .voice-tool-status-card .tool-status-badge').classes()).toContain("neutral");
     expect(wrapper.find(".tool-website-link").exists()).toBe(true);
     expect(wrapper.find(".tool-website-link").text()).toBe("官网");
-    expect(wrapper.find(".tool-card.selected .tool-status-badge").exists()).toBe(false);
+    expect(wrapper.find(".tool-card.selected .tool-status-badge").text()).toBe("未安装");
+    expect(wrapper.find(".tool-card.selected .tool-status-badge").classes()).toContain("neutral");
     const statusCard = wrapper.find(".voice-tool-status-card");
     expect(statusCard.classes()).toContain("warn");
     expect(statusCard.text()).toContain("「Typeless」未安装");
     expect(statusCard.text()).toContain("请前往官网下载并安装「Typeless」");
-    const tips = wrapper.find('.setup-step[data-step="tips"]');
-    expect(tips.findAll(".voice-tip-row strong").map((node) => node.text())).toEqual([
-      "下载安装",
-      "避免冲突",
-    ]);
-    expect(tips.text()).toContain("下载并安装你喜欢的语音输入工具，装好后打开它。");
-    expect(wrapper.find('.setup-step[data-step="tool-setup"] .col-subtitle').text()).toBe("完成语音工具内设置");
+    const tools = wrapper.find('.setup-step[data-step="tools"]');
+    expect(tools.find(".voice-download-hint").text()).toBe(
+      "下载并安装你喜欢的语音输入工具，装好后打开它。",
+    );
+    expect(wrapper.find('.setup-step[data-step="shortcuts"] .voice-avoid-conflict').text()).toBe(
+      "避免冲突：多个语音工具不要设同一个快捷键。",
+    );
+    expect(wrapper.find('.setup-step[data-step="tool-setup"] .col-subtitle').text()).toBe("完成语音工具内语音输入设置");
     expect(wrapper.find(".voice-numbered-steps").exists()).toBe(true);
 
     await statusCard.findAll("button").find((button) => button.text() === "前往下载")!.trigger("click");
@@ -1365,10 +1457,12 @@ describe("VB-CABLE first-launch guidance", () => {
     window.dispatchEvent(new Event("focus"));
     await flushPromises();
     expect(wrapper.find(".voice-input-subtitle").text()).toBe("遥控器按住说话，移动端支持点按");
-    expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').text()).toBe("已打开");
-    expect(wrapper.find(".tool-website-link").text()).toBe("官网");
-    expect(wrapper.find(".voice-tip-row").exists()).toBe(true);
-    expect(wrapper.find(".voice-tip-row strong").text()).toBe("避免冲突");
+    expect(wrapper.find('.setup-step[data-step="tools"] .voice-tool-status-card .tool-status-badge').text()).toBe("已打开");
+    expect(wrapper.find(".tool-card.selected .tool-website-link").text()).toBe("官网");
+    expect(wrapper.find(".voice-download-hint").exists()).toBe(false);
+    expect(wrapper.find(".voice-avoid-conflict").text()).toBe(
+      "避免冲突：多个语音工具不要设同一个快捷键。",
+    );
     expect(wrapper.find(".voice-numbered-steps").exists()).toBe(true);
     wrapper.unmount();
   });
@@ -1387,7 +1481,7 @@ describe("VB-CABLE first-launch guidance", () => {
 
     mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: false });
     mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
-    const panel = stepSection(wrapper, "tips");
+    const panel = stepSection(wrapper, "tools");
     await panel
       .findAll("button")
       .find((button) => button.text().includes("重新检测"))!
@@ -1506,16 +1600,15 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(mocks.setVoiceHoldHotkey).toHaveBeenCalledWith({ keys: ["right_alt"] });
     expect(selectedToolCard(wrapper)).toBe("Vokie");
     expect(wrapper.find(".voice-input-subtitle").text()).toBe("流式显示");
-    const tips = stepSection(wrapper, "tips");
-    expect(tips.find(".col-subtitle").text()).toBe("下载安装后打开 Vokie");
-    expect(tips.findAll(".voice-tip-row strong").map((node) => node.text())).toEqual([
-      "避免冲突",
-    ]);
-    expect(tips.text()).not.toContain("下载并安装你喜欢的语音输入工具");
-    expect(tips.text()).not.toContain("在 Vokie 里把麦克风选为 CABLE Output。");
-    expect(tips.text()).not.toContain("Vokie 的语音快捷键要与第 3 步一致。");
+    const tools = stepSection(wrapper, "tools");
+    expect(tools.find(".voice-download-hint").exists()).toBe(false);
+    expect(tools.text()).not.toContain("在 Vokie 里把麦克风选为 CABLE Output。");
+    expect(tools.text()).not.toContain("Vokie 的语音快捷键要与第 2 步一致。");
     const shortcuts = stepSection(wrapper, "shortcuts");
-    expect(shortcuts.find(".col-subtitle").text()).toBe("选择常用或自定义语音快捷键");
+    expect(shortcuts.findAll(".col-subtitle").map((node) => node.text())).toEqual([
+      "选择常用或自定义的语音快捷键",
+      "避免冲突：多个语音工具不要设同一个快捷键。",
+    ]);
     expect(shortcuts.find(".step-head-title-line .hotkey-help-button").exists()).toBe(false);
     expect(shortcuts.find(".voice-shortcut-panel-head .hotkey-help-button").exists()).toBe(false);
     expect(shortcuts.find(".hotkey-help-panel").exists()).toBe(false);
@@ -1529,21 +1622,20 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(shortcuts.find(".voice-fixed-shortcut-panel").exists()).toBe(false);
     expect(shortcuts.find(".voice-fixed-chip").exists()).toBe(false);
     expect(shortcuts.find(".voice-ime-auto-card").exists()).toBe(false);
-    expect(shortcuts.find(".voice-step3-grid").classes()).toContain("voice-step3-single");
     const setup = stepSection(wrapper, "tool-setup");
-    const statusCard = tips.find(".voice-tool-status-card");
+    const statusCard = tools.find(".voice-tool-status-card");
     expect(statusCard.find(".tool-status-badge").text()).toBe("已打开");
     expect(statusCard.find(".voice-tool-open-button").text()).toBe("退出 Vokie");
     expect(statusCard.find(".voice-tool-open-button").classes()).not.toContain("warning");
     expect(statusCard.find(".voice-tool-recheck-button").text()).toBe("重新检查");
     expect(statusCard.text()).not.toContain("使用时先打开 Vokie");
     expect(statusCard.text()).not.toContain("设置请在 Vokie 里打开");
-    expect(tips.find(".tool-website-link").text()).toBe("官网");
+    expect(wrapper.find(".tool-card.selected .tool-website-link").text()).toBe("官网");
     expect(setup.find(".voice-tool-status-card").exists()).toBe(false);
     const lists = setup.findAll(".voice-numbered-steps");
     expect(lists).toHaveLength(2);
     expect(lists[0].findAll("li").map((item) => item.text())).toEqual([
-      "1.快捷键一致：Vokie 的语音快捷键要与第 3 步一致",
+      "1.快捷键一致：Vokie 的语音快捷键要与第 2 步一致",
       "2.设置麦克风：在 Vokie 里选 CABLE Output",
       "3.按住说话：Vokie 保持按住说话",
     ]);
@@ -1556,7 +1648,7 @@ describe("VB-CABLE first-launch guidance", () => {
     expect(wrapper.text()).not.toContain("没有检测到 Vokie");
     expect(wrapper.text()).not.toContain("Vokie 没有运行");
     // Vokie 面板不显示“支持更多输入工具”开关（2026-10-01 Andy 要求）。
-    expect(wrapper.find(".voice-step-tips .capture-switch").exists()).toBe(false);
+    expect(wrapper.find(".voice-step-tools .capture-switch").exists()).toBe(false);
     wrapper.unmount();
   });
 
@@ -1724,7 +1816,7 @@ describe("VB-CABLE first-launch guidance", () => {
       .trigger("click");
     await flushPromises();
 
-    expect(wrapper.find(".voice-tool-status-card .tool-status-badge").text()).toBe("已安装");
+    expect(wrapper.find(".voice-tool-status-card .tool-status-badge").text()).toBe("未打开");
     expect(wrapper.find(".voice-tool-status-card").text()).toContain("使用时先打开 Vokie");
     expect(wrapper.find(".voice-tool-recheck-button").text()).toBe("重新检查");
     const launchButton = wrapper.find(".voice-tool-open-button");
@@ -1741,7 +1833,7 @@ describe("VB-CABLE first-launch guidance", () => {
     mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
     window.dispatchEvent(new Event("focus"));
     await flushPromises();
-    expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').text()).toBe("已打开");
+    expect(wrapper.find('.setup-step[data-step="tools"] .voice-tool-status-card .tool-status-badge').text()).toBe("已打开");
     expect(wrapper.find(".voice-tool-open-button").text()).toBe("退出 Vokie");
     expect(wrapper.find(".voice-tool-open-button").classes()).not.toContain("warning");
     wrapper.unmount();
@@ -1752,7 +1844,7 @@ describe("VB-CABLE first-launch guidance", () => {
     mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
     const vokie = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
     await flushPromises();
-    let card = stepSection(vokie, "tips").find(".voice-tool-status-card");
+    let card = stepSection(vokie, "tools").find(".voice-tool-status-card");
     expect(card.find(".voice-tool-open-button").text()).toBe("退出 Vokie");
     expect(card.find(".voice-tool-recheck-button").text()).toBe("重新检查");
     mocks.getVokieInstallation.mockClear();
@@ -1781,8 +1873,8 @@ describe("VB-CABLE first-launch guidance", () => {
       .trigger("click");
     await flushPromises();
     expect(mocks.quitVokie).toHaveBeenCalledTimes(1);
-    card = stepSection(vokie, "tips").find(".voice-tool-status-card");
-    expect(card.find(".tool-status-badge").text()).toBe("已安装");
+    card = stepSection(vokie, "tools").find(".voice-tool-status-card");
+    expect(card.find(".tool-status-badge").text()).toBe("未打开");
     expect(card.text()).toContain("使用时先打开 Vokie");
     expect(card.text()).toContain("已退出 Vokie。");
     expect(card.find(".voice-tool-open-button").text()).toBe("打开 Vokie");
@@ -1793,7 +1885,7 @@ describe("VB-CABLE first-launch guidance", () => {
     mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
     const typeless = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
     await flushPromises();
-    card = stepSection(typeless, "tips").find(".voice-tool-status-card");
+    card = stepSection(typeless, "tools").find(".voice-tool-status-card");
     expect(card.find(".voice-tool-open-button").text()).toBe("退出 Typeless");
     expect(card.find(".voice-tool-recheck-button").text()).toBe("重新检查");
     expect(card.text()).not.toContain("使用时先打开 Typeless");
@@ -1811,7 +1903,7 @@ describe("VB-CABLE first-launch guidance", () => {
     await flushPromises();
     await wrapper.findAll(".tool-card")[1].trigger("click");
     await flushPromises();
-    let tips = stepSection(wrapper, "tips");
+    let tips = stepSection(wrapper, "tools");
     await tips
       .findAll("button")
       .find((button) => button.text() === "退出 Vokie")!
@@ -1821,7 +1913,7 @@ describe("VB-CABLE first-launch guidance", () => {
     await flushPromises();
     await wrapper.findAll(".tool-card")[1].trigger("click");
     await flushPromises();
-    tips = stepSection(wrapper, "tips");
+    tips = stepSection(wrapper, "tools");
     expect(tips.text()).not.toContain("退出 Vokie 会立即结束它");
     expect(tips.find(".voice-tool-open-button").text()).toBe("退出 Vokie");
     wrapper.unmount();
@@ -1841,7 +1933,7 @@ describe("VB-CABLE first-launch guidance", () => {
         .find((card) => card.text().includes("Vokie"))!
         .trigger("click");
       await flushPromises();
-      expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').text()).toBe("已安装");
+      expect(wrapper.find('.setup-step[data-step="tools"] .voice-tool-status-card .tool-status-badge').text()).toBe("未打开");
 
       await wrapper.find(".voice-tool-open-button").trigger("click");
       await flushPromises();
@@ -1853,7 +1945,7 @@ describe("VB-CABLE first-launch guidance", () => {
       mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
       await vi.advanceTimersByTimeAsync(1500);
       await flushPromises();
-      expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').text()).toBe("已打开");
+      expect(wrapper.find('.setup-step[data-step="tools"] .voice-tool-status-card .tool-status-badge').text()).toBe("已打开");
       expect(wrapper.text()).toContain("Vokie 已在运行");
       wrapper.unmount();
     } finally {
@@ -1889,24 +1981,22 @@ describe("VB-CABLE first-launch guidance", () => {
     }
   });
 
-  it("第 ② 步提示安装语音工具与避免冲突", async () => {
+  it("左栏提示下载安装、快捷键副标题提示避免冲突", async () => {
     const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
     await flushPromises();
-    const tips = wrapper.find(".voice-other-tips");
-    expect(tips.findAll(".voice-tip-row strong").map((node) => node.text())).toEqual([
-      "下载安装",
-      "避免冲突",
-    ]);
-    expect(tips.text()).toContain(
+    const tools = stepSection(wrapper, "tools");
+    expect(tools.find(".voice-download-hint").text()).toBe(
       "下载并安装你喜欢的语音输入工具，装好后切换到该输入法。",
     );
-    expect(tips.text()).toContain("多个输入法不要设同一个快捷键，否则可能被抢走。");
-    expect(tips.text()).not.toContain("输入法语音");
-    expect(tips.text()).not.toContain("全局快捷键");
-    expect(tips.text()).not.toContain("语音工具的快捷键要与第 3 步一致。");
-    expect(tips.text()).not.toContain("上方保持一致");
-    expect(wrapper.text()).not.toContain("如果多个输入法使用同一个快捷键");
+    expect(tools.text()).not.toContain("避免冲突");
+    expect(tools.text()).not.toContain("输入法语音");
+    expect(tools.text()).not.toContain("全局快捷键");
     const shortcuts = stepSection(wrapper, "shortcuts");
+    expect(shortcuts.find(".voice-avoid-conflict").text()).toBe(
+      "避免冲突：多个输入法不要设同一个快捷键，否则可能被抢走。",
+    );
+    expect(wrapper.find(".voice-tip-row").exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("如果多个输入法使用同一个快捷键");
     expect(shortcuts.find(".step-head-title-line .hotkey-help-button").exists()).toBe(false);
     expect(shortcuts.find(".voice-shortcut-panel-head .hotkey-help-button").exists()).toBe(false);
     expect(shortcuts.find(".hotkey-help-panel").exists()).toBe(false);
@@ -1923,7 +2013,7 @@ describe("VB-CABLE first-launch guidance", () => {
     const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
     await flushPromises();
 
-    const panel = stepSection(wrapper, "tips");
+    const panel = stepSection(wrapper, "tools");
     expect(panel.text()).toContain("请先退出 Vokie");
     expect(panel.text()).not.toContain("Typeless 已在运行");
     const quit = panel.findAll("button").find((button) => button.text() === "退出 Vokie")!;
@@ -1952,7 +2042,7 @@ describe("VB-CABLE first-launch guidance", () => {
     const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
     await flushPromises();
 
-    const panel = stepSection(wrapper, "tips");
+    const panel = stepSection(wrapper, "tools");
     await panel
       .findAll("button")
       .find((button) => button.text() === "退出 Vokie")!
@@ -1976,7 +2066,7 @@ describe("VB-CABLE first-launch guidance", () => {
     const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
     await flushPromises();
 
-    const panel = stepSection(wrapper, "tips");
+    const panel = stepSection(wrapper, "tools");
     await panel
       .findAll("button")
       .find((button) => button.text() === "退出 Vokie")!
@@ -2005,21 +2095,23 @@ describe("VB-CABLE first-launch guidance", () => {
     await flushPromises();
 
     expect(wrapper.find(".voice-input-subtitle").text()).toBe("请先安装「Vokie」");
-    expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').text()).toBe("未安装");
-    expect(wrapper.find(".tool-card.selected .tool-status-badge").exists()).toBe(false);
+    expect(wrapper.find('.setup-step[data-step="tools"] .voice-tool-status-card .tool-status-badge').text()).toBe("未安装");
+    expect(wrapper.find(".tool-card.selected .tool-status-badge").text()).toBe("未安装");
     expect(wrapper.find(".tool-website-link").exists()).toBe(true);
     expect(wrapper.find(".tool-website-link").text()).toBe("官网");
     const statusCard = wrapper.find(".voice-tool-status-card");
     expect(statusCard.classes()).toContain("warn");
     expect(statusCard.text()).toContain("「Vokie」未安装");
     expect(statusCard.text()).toContain("请前往官网下载并安装「Vokie」");
-    const tips = wrapper.find('.setup-step[data-step="tips"]');
-    expect(tips.findAll(".voice-tip-row strong").map((node) => node.text())).toEqual([
-      "下载安装",
-      "避免冲突",
-    ]);
+    const tools = wrapper.find('.setup-step[data-step="tools"]');
+    expect(tools.find(".voice-download-hint").text()).toBe(
+      "下载并安装你喜欢的语音输入工具，装好后打开它。",
+    );
+    expect(wrapper.find('.setup-step[data-step="shortcuts"] .voice-avoid-conflict').text()).toBe(
+      "避免冲突：多个语音工具不要设同一个快捷键。",
+    );
     expect(wrapper.find('.setup-step[data-step="tool-setup"] .col-subtitle').text()).toBe(
-      "完成语音工具内设置",
+      "完成语音工具内语音输入设置",
     );
     expect(wrapper.find(".voice-numbered-steps").exists()).toBe(true);
     const siteButton = statusCard
@@ -2037,10 +2129,12 @@ describe("VB-CABLE first-launch guidance", () => {
     window.dispatchEvent(new Event("focus"));
     await flushPromises();
     expect(wrapper.find(".voice-input-subtitle").text()).toBe("流式显示");
-    expect(wrapper.find('.setup-step[data-step="tips"] .voice-tool-status-card .tool-status-badge').text()).toBe("已打开");
-    expect(wrapper.find(".tool-website-link").text()).toBe("官网");
-    expect(wrapper.find(".voice-tip-row").exists()).toBe(true);
-    expect(wrapper.find(".voice-tip-row strong").text()).toBe("避免冲突");
+    expect(wrapper.find('.setup-step[data-step="tools"] .voice-tool-status-card .tool-status-badge').text()).toBe("已打开");
+    expect(wrapper.find(".tool-card.selected .tool-website-link").text()).toBe("官网");
+    expect(wrapper.find(".voice-download-hint").exists()).toBe(false);
+    expect(wrapper.find(".voice-avoid-conflict").text()).toBe(
+      "避免冲突：多个语音工具不要设同一个快捷键。",
+    );
     expect(wrapper.find(".voice-numbered-steps").exists()).toBe(true);
     wrapper.unmount();
   });
@@ -2741,7 +2835,8 @@ describe("VB-CABLE first-launch guidance", () => {
     const vokieCard = wrapper
       .findAll(".tool-card")
       .find((card) => card.text().includes("Vokie"))!;
-    expect(vokieCard.attributes("disabled")).toBeDefined();
+    expect(vokieCard.attributes("aria-disabled")).toBe("true");
+    expect(vokieCard.attributes("tabindex")).toBeUndefined();
     const toolSwitchCalls = mocks.setVoiceInputTool.mock.calls.length;
     await vokieCard.trigger("click");
     await flushPromises();
@@ -2930,11 +3025,11 @@ describe("connection page mobile-only state", () => {
     expect(badge.text()).toBe("尚未连接");
     expect(badge.classes()).toContain("pending");
     expect(wrapper.find(".remote-summary.optional").exists()).toBe(false);
-    const frame = wrapper.get(".remote-photo-frame");
-    expect(frame.classes()).toContain("empty");
-    expect(frame.classes()).not.toContain("compact");
-    expect(frame.text()).toContain("连接后显示对应型号的遥控器");
-    expect(wrapper.get(".remote-status-lines").text()).toContain("遥控器未连接。");
+    const empty = wrapper.get(".connection-remote-empty");
+    expect(empty.text()).toContain("设备未连接");
+    expect(empty.text()).toContain("设备配置会保留。");
+    expect(wrapper.find(".remote-photo-frame").exists()).toBe(false);
+    expect(wrapper.find(".remote-status-lines").exists()).toBe(false);
     expect(wrapper.get(".connection-device-card h2").text()).toBe("设备");
     expect(wrapper.get(".connection-device-card .connect-remote-copy strong").text()).toBe(
       "连接新的设备",
@@ -2945,6 +3040,9 @@ describe("connection page mobile-only state", () => {
   it("实体遥控器连接中或已连接时保持原有概览，不被移动端已连接改写", async () => {
     const connecting = { ...emptyConnection, phase: "connecting" as const };
     mocks.getConnectionSnapshot.mockResolvedValue(connecting);
+    mocks.getRemoteDevicesSnapshot.mockResolvedValue([
+      { deviceId: "rc003-id", token: "rc003-token", active: true, connection: connecting },
+    ]);
     const connectingWrapper = mountWithPhone(
       phoneRemoteSnapshot({
         ios: { state: "connected", expiresAt: null, deviceName: "iPhone", qrCode: null },
@@ -2965,6 +3063,9 @@ describe("connection page mobile-only state", () => {
       remoteModel: "rc003" as const,
     };
     mocks.getConnectionSnapshot.mockResolvedValue(ready);
+    mocks.getRemoteDevicesSnapshot.mockResolvedValue([
+      { deviceId: "rc003-id", token: "rc003-token", active: true, connection: ready },
+    ]);
     const readyWrapper = mountWithPhone(
       phoneRemoteSnapshot({
         ios: { state: "connected", expiresAt: null, deviceName: "iPhone", qrCode: null },
@@ -2976,7 +3077,7 @@ describe("connection page mobile-only state", () => {
     expect(readyWrapper.find(".remote-photo-frame.compact").exists()).toBe(false);
     expect(readyWrapper.find(".connection-remote-card .remote-photo-frame img").exists()).toBe(true);
     expect(readyWrapper.get(".remote-status-lines").text()).toContain("遥控器已连接");
-    expect(readyWrapper.find(".remote-summary .status-action").exists()).toBe(true);
+    expect(readyWrapper.find(".connection-remote-card .remote-device-action").exists()).toBe(true);
     expect(readyWrapper.get(".connection-device-card h2").text()).toBe("设备");
     readyWrapper.unmount();
   });
@@ -2992,7 +3093,7 @@ describe("connection page mobile-only state", () => {
 
     expect(wrapper.get(".page-header .badge").text()).toBe("尚未连接");
     expect(wrapper.find(".remote-summary.optional").exists()).toBe(false);
-    expect(wrapper.get(".remote-status-lines").text()).toContain("遥控器未连接。");
+    expect(wrapper.get(".connection-remote-empty").text()).toContain("设备未连接");
     expect(wrapper.get(".connection-device-card h2").text()).toBe("设备");
     wrapper.unmount();
   });
@@ -3320,8 +3421,10 @@ describe("connection page interface language", () => {
     const han = /[\u4e00-\u9fff]/;
     expect(wrapper.find("h1").text()).not.toMatch(han);
     expect(voicePage.find("h1").text()).not.toMatch(han);
-    expect(voicePage.find(".col-subtitle").text()).not.toMatch(han);
-    for (const item of voicePage.findAll(".step-head-copy strong, .voice-tip-row strong, .voice-shortcut-panel-title")) {
+    for (const item of voicePage.findAll(".col-subtitle")) {
+      expect(item.text()).not.toMatch(han);
+    }
+    for (const item of voicePage.findAll(".step-head-copy strong, .voice-shortcut-panel-title")) {
       expect(item.text()).not.toMatch(han);
     }
     expect(voicePage.find(".voice-test-card").text()).not.toMatch(han);
@@ -3333,9 +3436,6 @@ describe("connection page interface language", () => {
     expect(voicePage.find(".voice-ime-auto-restore").text()).not.toMatch(han);
     expect(voicePage.find(".voice-ime-auto-hint").text()).not.toMatch(han);
     expect(voicePage.find(".voice-ime-shortcut-hint").exists()).toBe(false);
-    for (const item of voicePage.findAll(".voice-tip-row")) {
-      expect(item.text()).not.toMatch(han);
-    }
     expect(wrapper.find(".gain-label").text()).not.toMatch(han);
     expect(wrapper.find(".gain-help").text()).not.toMatch(han);
     for (const card of voicePage.findAll(".tool-card")) {
@@ -3349,7 +3449,7 @@ describe("connection page interface language", () => {
     await flushPromises();
 
     expect(voicePage.find(".voice-input-header h1").text()).toBe("语音输入");
-    expect(voicePage.find(".col-subtitle").text()).toBe("下载安装后切换语音输入法");
+    expect(voicePage.find(".col-subtitle").text()).toBe("选择要用的语音工具");
     expect(wrapper.find(".gain-label").text()).toBe("增益");
     wrapper.unmount();
     voicePage.unmount();
@@ -3614,6 +3714,208 @@ describe("语音服务被 Windows 拒绝时的排查卡（issue #621）", () => 
       phase: "shown",
       result: "unknown",
       reason: "scope_connection_attempt_6_hid_ready_matched_1",
+    });
+    wrapper.unmount();
+  });
+});
+
+describe("Mac 风格多遥控器连接页（2026-12-24）", () => {
+  beforeEach(stubConnectionPageBridge);
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const rc003Connected: ConnectionSnapshot = {
+    ...emptyConnection,
+    phase: "ready",
+    remoteName: "MI RC",
+    remoteModel: "rc003",
+    batteryLevel: 25,
+    powerNotificationsAvailable: true,
+  };
+  const chromecastConnected: ConnectionSnapshot = {
+    ...emptyConnection,
+    phase: "ready",
+    remoteName: "Chromecast Remote",
+    remoteModel: "chromecast",
+    batteryLevel: 100,
+  };
+  const rc003Offline: ConnectionSnapshot = {
+    ...emptyConnection,
+    phase: "disconnected",
+    remoteName: "MI RC",
+    remoteModel: "rc003",
+  };
+
+  function mountPrivate(): VueWrapper {
+    return mount(ConnectionPage, {
+      props: { runtime, connectionLayout: "private" },
+    });
+  }
+
+  it("在线设备各一张 Mac 三行卡片，底部「连接过的设备」不再重复列出已连接项", async () => {
+    mocks.getConnectionSnapshot.mockResolvedValue(rc003Connected);
+    mocks.getRemoteDevicesSnapshot.mockResolvedValue([
+      { deviceId: "rc003-id", token: "rc003-token", active: true, connection: rc003Connected },
+      { deviceId: "cast-id", token: "cast-token", active: false, connection: chromecastConnected },
+    ]);
+    const wrapper = mountPrivate();
+    await flushPromises();
+
+    const cards = wrapper.findAll(".connection-remote-card .remote-device-card");
+    expect(cards).toHaveLength(2);
+    expect(cards[0].find(".remote-device-title").text()).toBe("小米蓝牙语音遥控器 2 Pro");
+    expect(cards[0].find(".remote-device-system").text()).toBe("MI RC");
+    expect(cards[0].find(".device-status-text").text()).toBe("已连接");
+    expect(cards[0].text()).toContain("25%");
+    expect(cards[0].classes()).toContain("current");
+    expect(cards[1].find(".remote-device-title").text()).toBe("Chromecast 语音遥控器");
+    expect(cards[1].find(".remote-device-system").text()).toBe("Chromecast Remote");
+    expect(cards[1].text()).toContain("100%");
+    expect(cards[1].classes()).not.toContain("current");
+
+    expect(wrapper.findAll(".connection-device-card .device-list li")).toHaveLength(0);
+    const history = wrapper.get(".connection-history");
+    expect(history.text()).toContain("连接过的设备");
+    expect(history.text()).toContain("这些设备均已连接");
+    expect(wrapper.findAll(".connection-history .remote-device-card")).toHaveLength(0);
+
+    const photo = wrapper.get(".connection-remote-card .remote-photo-frame img");
+    expect(photo.attributes("src")).toContain("RC003-remote-photo");
+    const statusLines = wrapper.get(".connection-remote-card .remote-status-lines").text();
+    expect(statusLines).toContain("遥控器已连接");
+    expect(statusLines).toContain("睡眠唤醒后自动重连");
+    wrapper.unmount();
+  });
+
+  it("活动设备离线但另一支在线时，仍显示在线设备的真机图与已连接状态（不出现「遥控器未连接。」）", async () => {
+    // 真机 2026-12-24：全局连接快照停在旧活动设备（小米离线），Chromecast 在线。
+    mocks.getConnectionSnapshot.mockResolvedValue(rc003Offline);
+    mocks.getRemoteDevicesSnapshot.mockResolvedValue([
+      { deviceId: "rc003-id", token: "rc003-token", active: true, connection: rc003Offline },
+      { deviceId: "cast-id", token: "cast-token", active: false, connection: chromecastConnected },
+    ]);
+    const wrapper = mountPrivate();
+    await flushPromises();
+
+    const cards = wrapper.findAll(".connection-remote-card .remote-device-card");
+    expect(cards).toHaveLength(1);
+    expect(cards[0].find(".remote-device-title").text()).toBe("Chromecast 语音遥控器");
+    expect(cards[0].classes()).toContain("current");
+    const photo = wrapper.get(".connection-remote-card .remote-photo-frame img");
+    expect(photo.attributes("src")).toContain("chromecast-remote-photo");
+    const statusLines = wrapper.get(".connection-remote-card .remote-status-lines").text();
+    expect(statusLines).toContain("遥控器已连接");
+    expect(statusLines).not.toContain("遥控器未连接。");
+
+    const historyCards = wrapper.findAll(".connection-history .remote-device-card");
+    expect(historyCards).toHaveLength(1);
+    expect(historyCards[0].find(".remote-device-title").text()).toBe("小米蓝牙语音遥控器 2 Pro");
+    expect(historyCards[0].find(".remote-device-system").text()).toBe("MI RC");
+    expect(historyCards[0].find(".device-status-text").text()).toBe("未连接");
+    expect(historyCards[0].findAll("button.remote-device-action")).toHaveLength(1);
+    expect(historyCards[0].find(".remote-device-action").text()).toBe("连接");
+    wrapper.unmount();
+  });
+
+  it("点击在线卡片切换当前设备、点「断开」只断该设备，点历史卡片「连接」连回该设备", async () => {
+    mocks.getConnectionSnapshot.mockResolvedValue(rc003Offline);
+    mocks.getRemoteDevicesSnapshot.mockResolvedValue([
+      { deviceId: "rc003-id", token: "rc003-token", active: true, connection: rc003Offline },
+      { deviceId: "cast-id", token: "cast-token", active: false, connection: chromecastConnected },
+    ]);
+    const wrapper = mountPrivate();
+    await flushPromises();
+
+    const castCard = wrapper.get(".connection-remote-card .remote-device-card");
+    await castCard.trigger("click");
+    await vi.waitFor(() => {
+      expect(mocks.setActiveRemoteDevice).toHaveBeenCalledWith("cast-id");
+    });
+
+    await castCard.get(".remote-device-action").trigger("click");
+    await vi.waitFor(() => {
+      expect(mocks.disconnectRemoteDevice).toHaveBeenCalledWith("cast-id");
+    });
+    expect(mocks.setActiveRemoteDevice).toHaveBeenCalledTimes(1);
+
+    await wrapper.get(".connection-history .remote-device-action").trigger("click");
+    await vi.waitFor(() => {
+      expect(mocks.connectRemote).toHaveBeenCalledWith("rc003-id");
+    });
+    wrapper.unmount();
+  });
+
+  it("没有在线设备时显示 Mac 空状态；无历史时提供「查找设备」，有离线历史时列出可连接卡片", async () => {
+    mocks.getConnectionSnapshot.mockResolvedValue(emptyConnection);
+    mocks.getRemoteDevicesSnapshot.mockResolvedValue([]);
+    const wrapper = mountPrivate();
+    await flushPromises();
+
+    const empty = wrapper.get(".connection-remote-empty");
+    expect(empty.text()).toContain("设备未连接");
+    expect(empty.text()).toContain("设备配置会保留。");
+    const findButton = empty.findAll("button").find((button) => button.text() === "查找设备");
+    expect(findButton).toBeTruthy();
+    await findButton!.trigger("click");
+    await flushPromises();
+    expect(mocks.scanPairedRemotes).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+
+    mocks.getRemoteDevicesSnapshot.mockResolvedValue([
+      { deviceId: "rc003-id", token: "rc003-token", active: true, connection: rc003Offline },
+    ]);
+    const wrapper2 = mountPrivate();
+    await flushPromises();
+    const empty2 = wrapper2.get(".connection-remote-empty");
+    expect(empty2.text()).toContain("设备未连接");
+    expect(empty2.text()).toContain("设备配置会保留。");
+    expect(empty2.findAll("button").find((button) => button.text() === "查找设备")).toBeUndefined();
+    expect(wrapper2.find(".connection-remote-card .remote-photo-frame").exists()).toBe(false);
+    const historyCards = wrapper2.findAll(".connection-history .remote-device-card");
+    expect(historyCards).toHaveLength(1);
+    expect(historyCards[0].text()).toContain("小米蓝牙语音遥控器 2 Pro");
+    wrapper2.unmount();
+  });
+
+  it("「连接过的设备」可折叠/展开；扫描到的新遥控器以历史卡片出现并可连接", async () => {
+    mocks.getConnectionSnapshot.mockResolvedValue(rc003Connected);
+    mocks.getRemoteDevicesSnapshot.mockResolvedValue([
+      { deviceId: "rc003-id", token: "rc003-token", active: true, connection: rc003Connected },
+    ]);
+    mocks.scanPairedRemotes.mockResolvedValue([
+      {
+        id: "cast-id",
+        name: "Chromecast Remote",
+        model: "chromecast",
+        isSupportedCandidate: true,
+        token: "cast-token",
+      },
+    ]);
+    const wrapper = mountPrivate();
+    await flushPromises();
+
+    expect(wrapper.findAll(".connection-remote-card .remote-device-card")).toHaveLength(1);
+    await wrapper.get(".connect-remote-row").trigger("click");
+    await flushPromises();
+    expect(mocks.scanPairedRemotes).toHaveBeenCalledTimes(1);
+
+    const historyCards = wrapper.findAll(".connection-history .remote-device-card");
+    expect(historyCards).toHaveLength(1);
+    expect(historyCards[0].find(".remote-device-title").text()).toBe("Chromecast 语音遥控器");
+    expect(historyCards[0].find(".remote-device-system").text()).toBe("Chromecast Remote");
+    expect(historyCards[0].find(".device-status-text").text()).toBe("未连接");
+
+    const toggle = wrapper.get(".connection-history-toggle");
+    await toggle.trigger("click");
+    expect(wrapper.findAll(".connection-history .remote-device-card")).toHaveLength(0);
+    await toggle.trigger("click");
+    expect(wrapper.findAll(".connection-history .remote-device-card")).toHaveLength(1);
+
+    await wrapper.get(".connection-history .remote-device-action").trigger("click");
+    await vi.waitFor(() => {
+      expect(mocks.connectRemote).toHaveBeenCalledWith("cast-id");
     });
     wrapper.unmount();
   });

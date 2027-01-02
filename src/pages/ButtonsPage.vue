@@ -3,6 +3,15 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import RegisteredAppsDialog from "../components/RegisteredAppsDialog.vue";
 import BatteryIndicator from "../components/BatteryIndicator.vue";
 import MembershipRequiredButton from "../components/MembershipRequiredButton.vue";
+import RemoteDeviceCard from "../components/RemoteDeviceCard.vue";
+import {
+  isRemoteVisibleOnButtonsPage,
+  remoteDeviceStatus,
+  remoteDeviceSystemName,
+  remoteDeviceTitle,
+  remoteDeviceTone,
+  sortRemoteDevicesForCards,
+} from "../lib/remote-device-view";
 import {
   SHORTCUT_PRESET_GROUPS,
   shortcutPresetHint,
@@ -26,6 +35,12 @@ import {
 } from "../lib/app-adaptation";
 import { mappingActionErrorText } from "../lib/mapping-error";
 import {
+  centeredScrollLeft,
+  createHorizontalDragController,
+  scrollHorizontallyByKey,
+  scrollHorizontallyByWheel,
+} from "../lib/horizontal-scroll";
+import {
   reportAccessDeniedRepairHintShown,
   shouldShowAccessDeniedRepairHint,
 } from "../lib/reconnect-repair-hint";
@@ -42,6 +57,7 @@ import {
   getButtonMappings,
   getCombinedActions,
   getCommonPhrasePanelSnapshot,
+  getRemoteDevicesSnapshot,
 
   identityShortcutByButton,
   listPresetApps,
@@ -54,8 +70,8 @@ import {
   registerPresetAppNames,
   registerMacroNames,
   latestMacroDefinitions,
-  remoteModelLabel,
   saveButtonMappings,
+  setActiveRemoteDevice,
   setMappingSuspension,
   scanPairedRemotes,
   shortcutCapability,
@@ -71,6 +87,7 @@ import {
   type ButtonMappingSnapshot,
   type ButtonMappings,
   type ButtonTrigger,
+  type RemoteDeviceSnapshot,
   type CommonPhraseAccess,
   type CustomAppPick,
   type AppFocusProfile,
@@ -277,97 +294,58 @@ function selectProfileScope(profileId: string | null): void {
 /** 键位方案区域（胶囊行 + 提示文字）：悬停时把普通鼠标滚轮的竖直滚动转成胶囊行横向滚动。 */
 function handleScopeChipsWheel(event: WheelEvent): void {
   const root = event.currentTarget as HTMLElement | null;
-  const el = root?.querySelector<HTMLElement>(".scope-chips") ?? null;
-  if (!el || el.scrollWidth <= el.clientWidth) return;
-  const delta =
-    Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
-  if (delta === 0) return;
-  const before = el.scrollLeft;
-  el.scrollLeft += delta;
-  if (el.scrollLeft !== before) event.preventDefault();
+  scrollHorizontallyByWheel(root?.querySelector<HTMLElement>(".scope-chips") ?? null, event);
 }
 
-const SCOPE_CHIPS_DRAG_THRESHOLD = 4;
-let scopeChipsDrag: {
-  pointerId: number;
-  startX: number;
-  startScrollLeft: number;
-  moved: boolean;
-} | null = null;
-let suppressScopeChipsClick = false;
-let suppressScopeChipsClickTimer: number | undefined;
+function handleScopeChipsKeydown(event: KeyboardEvent): void {
+  const root = event.currentTarget as HTMLElement | null;
+  scrollHorizontallyByKey(root?.querySelector<HTMLElement>(".scope-chips") ?? null, event);
+}
+
+const scopeChipsDragController = createHorizontalDragController();
 
 /** 按住胶囊行左右拖动也可以横向滚动（与滚轮滚动并存）。 */
 function startScopeChipsDrag(event: PointerEvent): void {
-  const el = event.currentTarget as HTMLElement | null;
-  if (!el || el.scrollWidth <= el.clientWidth) return;
-  if (event.pointerType === "mouse" && event.button !== 0) return;
-  scopeChipsDrag = {
-    pointerId: event.pointerId,
-    startX: event.clientX,
-    startScrollLeft: el.scrollLeft,
-    moved: false,
-  };
-  suppressScopeChipsClick = false;
+  scopeChipsDragController.start(event);
 }
 
 function moveScopeChipsDrag(event: PointerEvent): void {
-  const drag = scopeChipsDrag;
-  if (!drag) return;
-  const el = event.currentTarget as HTMLElement | null;
-  if (!el) return;
-  const deltaX = event.clientX - drag.startX;
-  if (!drag.moved) {
-    if (Math.abs(deltaX) < SCOPE_CHIPS_DRAG_THRESHOLD) return;
-    drag.moved = true;
-    el.classList.add("is-dragging");
-    // 越过阈值确认在拖动后才捕获指针，避免普通点击被重定向到容器而选不中方案。
-    try {
-      el.setPointerCapture?.(drag.pointerId);
-    } catch {
-      // 指针已释放（例如合成事件）时忽略捕获失败，仍按元素内拖动处理。
-    }
-  }
-  el.scrollLeft = drag.startScrollLeft - deltaX;
-  event.preventDefault();
+  scopeChipsDragController.move(event);
 }
 
 function endScopeChipsDrag(event: PointerEvent): void {
-  const drag = scopeChipsDrag;
-  if (!drag) return;
-  scopeChipsDrag = null;
-  const el = event.currentTarget as HTMLElement | null;
-  if (el) {
-    el.classList.remove("is-dragging");
-    if (drag.moved) {
-      try {
-        el.releasePointerCapture?.(drag.pointerId);
-      } catch {
-        // 指针已释放时忽略。
-      }
-    }
-  }
-  if (!drag.moved) return;
-  suppressScopeChipsClick = true;
-  if (suppressScopeChipsClickTimer !== undefined) {
-    window.clearTimeout(suppressScopeChipsClickTimer);
-  }
-  suppressScopeChipsClickTimer = window.setTimeout(() => {
-    suppressScopeChipsClick = false;
-    suppressScopeChipsClickTimer = undefined;
-  }, 0);
+  scopeChipsDragController.end(event);
 }
 
 /** 拖动结束后浏览器仍会在起点胶囊上补发一次 click，拦下它避免误选方案。 */
 function handleScopeChipsClickCapture(event: MouseEvent): void {
-  if (!suppressScopeChipsClick) return;
-  suppressScopeChipsClick = false;
-  if (suppressScopeChipsClickTimer !== undefined) {
-    window.clearTimeout(suppressScopeChipsClickTimer);
-    suppressScopeChipsClickTimer = undefined;
-  }
-  event.preventDefault();
-  event.stopPropagation();
+  scopeChipsDragController.clickCapture(event);
+}
+
+function handleRemoteCardsWheel(event: WheelEvent): void {
+  scrollHorizontallyByWheel(event.currentTarget as HTMLElement | null, event);
+}
+
+function handleRemoteCardsKeydown(event: KeyboardEvent): void {
+  scrollHorizontallyByKey(event.currentTarget as HTMLElement | null, event);
+}
+
+const remoteCardsDragController = createHorizontalDragController();
+
+function startRemoteCardsDrag(event: PointerEvent): void {
+  remoteCardsDragController.start(event);
+}
+
+function moveRemoteCardsDrag(event: PointerEvent): void {
+  remoteCardsDragController.move(event);
+}
+
+function endRemoteCardsDrag(event: PointerEvent): void {
+  remoteCardsDragController.end(event);
+}
+
+function handleRemoteCardsClickCapture(event: MouseEvent): void {
+  remoteCardsDragController.clickCapture(event);
 }
 
 function membershipRoute(): void {
@@ -396,7 +374,7 @@ const CANVAS_HEIGHT = CANVAS_BASE_HEIGHT + 6 * CARD_GAP_EXTRA;
  * 76px 行距；左列 7 张，右列 8 张（语音卡固定在第 5 行），真机图为 155×510 竖版。 */
 const CHROMECAST_CANVAS_HEIGHT = 650;
 const CHROMECAST_CARD_HEIGHT = 72;
-const CHROMECAST_FIRST_CARD_CENTER_Y = 45.6;
+const CHROMECAST_FIRST_CARD_CENTER_Y = 37.0;
 const CHROMECAST_CARD_ROW_SPACING = 76;
 function chromecastRow(index: number): number {
   return (
@@ -532,19 +510,6 @@ const voicePlacement = computed<Placement>(() =>
   isChromecast.value ? CHROMECAST_VOICE_PLACEMENT : VOICE_PLACEMENT,
 );
 const TRIGGERS: ButtonTrigger[] = ["single", "double", "long"];
-
-/**
- * 头部设备胶囊（2026-10-01）：优先显示已识别的型号（RC001 = 小米蓝牙语音遥控器 2、
- * RC003 = 小米蓝牙语音遥控器 2 Pro）；型号未读回时退回蓝牙广播名，未连接时提示未连接。
- */
-const deviceLabel = computed(() => {
-  if (remoteModel.value !== "unknown") return remoteModelLabel(remoteModel.value);
-  return connectionInfo.value?.remoteName ?? t("未连接遥控器");
-});
-
-/**
- * 设备卡片只显示型号、状态和电量；不再显示蓝牙广播名（MI RC）。
- */
 
 /**
  * 操作失败文案：中文界面保留既有原始错误（既有行为与测试口径）；英文界面只给
@@ -709,19 +674,22 @@ const mappings = ref<ButtonMappings>({ enabled: true, actions: {} });
 const mappingsLoaded = ref(false);
 const savedSnapshot = ref<ButtonMappings>({ enabled: true, actions: {} });
 
-// 遥控器型号切换（Xiaomi <-> Chromecast）时加载对应型号的独立映射配置。
+// 遥控器型号/当前设备切换时加载该设备自己的映射配置；序号防止异步回包串档。
 let mappingReloadSerial = 0;
-watch(remoteModel, async (next, previous) => {
-  if (next === previous || !mappingsLoaded.value) return;
+async function reloadMappingsFromBackend(): Promise<void> {
   const serial = ++mappingReloadSerial;
   try {
     const loaded = await getButtonMappings();
-    if (serial !== mappingReloadSerial) return;
+    if (unmounted || serial !== mappingReloadSerial) return;
     mappings.value = loaded;
     savedSnapshot.value = JSON.parse(JSON.stringify(loaded)) as ButtonMappings;
   } catch {
     // 读取失败保留当前展示；下次切换或保存时再同步。
   }
+}
+watch(remoteModel, (next, previous) => {
+  if (next === previous || !mappingsLoaded.value) return;
+  void reloadMappingsFromBackend();
 });
 /** 已安装的预设应用（打开应用动作可选列表）。 */
 const presetApps = ref<PresetAppInfo[]>([]);
@@ -736,6 +704,8 @@ const selectedButton = ref<RemoteButton | null>(null);
 const editingTarget = ref<{ button: RemoteButton; trigger: ButtonTrigger } | null>(null);
 const editorPanel = ref<HTMLElement | null>(null);
 const editorScrollHost = ref<HTMLElement | null>(null);
+const mappingScrollArea = ref<HTMLElement | null>(null);
+const remoteCardRow = ref<HTMLElement | null>(null);
 const restoringProfileBinding = ref(false);
 const profileBindingState = computed<ProfileBindingState | null>(() => {
   if (
@@ -2723,7 +2693,9 @@ const mobileOnlyControl = computed(() =>
   isMobileOnlyControl(props.runtime?.phoneRemote, connectionInfo.value?.phase),
 );
 const remoteInfoTitle = computed(() =>
-  mobileOnlyControl.value ? t("无线麦 SayAll 移动端") : deviceLabel.value,
+  mobileOnlyControl.value
+    ? t("无线麦 SayAll 移动端")
+    : connectionPhaseLabel(connectionInfo.value?.phase ?? "idle"),
 );
 const remoteInfoStatus = computed(() =>
   mobileOnlyControl.value
@@ -2761,7 +2733,114 @@ watch(
   { immediate: true },
 );
 
-/** 头部遥控器信息卡片（2026-10-04）：连接态、电量与「重新连接」按钮。 */
+/** 多遥控器（2026-12-24）：头部遥控器卡片行（对齐 Mac mappingPage 的 remoteDeviceSelector）。 */
+const deviceSnapshots = ref<RemoteDeviceSnapshot[]>([]);
+const visibleDeviceSnapshots = computed(() =>
+  sortRemoteDevicesForCards(deviceSnapshots.value.filter(isRemoteVisibleOnButtonsPage)),
+);
+let devicePollTimer: ReturnType<typeof setInterval> | undefined;
+let knownActiveDeviceId = "";
+let activeDeviceObserved = false;
+
+async function reloadMappingsForActiveDevice(): Promise<void> {
+  await reloadMappingsFromBackend();
+}
+
+/** 切换当前遥控器时清掉上一台的编辑上下文（对齐 Mac b82e7691）。 */
+async function resetMappingStateForDeviceSwitch(): Promise<void> {
+  if (capturingShortcut.value || captureStarting.value) {
+    await finishShortcutCapture();
+  }
+  cancelGestureLearning();
+  selectedButton.value = null;
+  editingTarget.value = null;
+  activeActionFilter.value = "all";
+  pendingActionFilterOverride = null;
+  unsupportedReplaceArmed.value = false;
+  customAppsOpen.value = false;
+  appPickerOpen.value = false;
+  showProfileSaveDialog.value = false;
+  restoringProfileBinding.value = false;
+  resetEditorSaveStatus();
+  selectedCaptureModifiers.clear();
+  pressedCaptureModifiers.clear();
+  captureDisplay.value = [];
+  profileScope?.select(null);
+  await nextTick();
+  if (mappingScrollArea.value) mappingScrollArea.value.scrollTop = 0;
+}
+
+/** 活动设备卡片在横向卡片行中居中可见（对齐 Mac revealSelectedRemoteCard）。 */
+async function revealActiveRemoteCard(behavior: ScrollBehavior = "auto"): Promise<void> {
+  await nextTick();
+  const row = remoteCardRow.value;
+  if (!row || row.clientWidth <= 0) return;
+  const active = row.querySelector<HTMLElement>('[data-remote-active="true"]');
+  if (!active) return;
+  const rowRect = row.getBoundingClientRect();
+  const cardRect = active.getBoundingClientRect();
+  const target = centeredScrollLeft(
+    row.clientWidth,
+    row.scrollWidth,
+    cardRect.left - rowRect.left + row.scrollLeft,
+    cardRect.width,
+  );
+  if (typeof row.scrollTo === "function") {
+    row.scrollTo({ left: target, behavior });
+  } else {
+    row.scrollLeft = target;
+  }
+}
+
+async function refreshRemoteDevices(): Promise<void> {
+  try {
+    const next = await getRemoteDevicesSnapshot();
+    if (unmounted) return;
+    deviceSnapshots.value = next;
+    const active = next.find((device) => device.active);
+    if (!active) {
+      const hadActiveDevice = knownActiveDeviceId !== "";
+      activeDeviceObserved = true;
+      knownActiveDeviceId = "";
+      if (hadActiveDevice) {
+        await resetMappingStateForDeviceSwitch();
+        await reloadMappingsForActiveDevice();
+      }
+      return;
+    }
+    if (!activeDeviceObserved) {
+      activeDeviceObserved = true;
+      knownActiveDeviceId = active.deviceId;
+      void revealActiveRemoteCard("auto");
+      return;
+    }
+    if (knownActiveDeviceId !== active.deviceId) {
+      knownActiveDeviceId = active.deviceId;
+      // 当前设备切换（点切换条或操作实体遥控器）：清理旧编辑上下文并改为编辑新设备的映射。
+      await resetMappingStateForDeviceSwitch();
+      await reloadMappingsForActiveDevice();
+      void revealActiveRemoteCard("smooth");
+    }
+  } catch {
+    // 轮询失败保持上一次结果。
+  }
+}
+
+async function switchActiveDevice(device: RemoteDeviceSnapshot): Promise<void> {
+  if (device.active) return;
+  try {
+    await setActiveRemoteDevice(device.deviceId);
+    await refreshRemoteDevices();
+  } catch (error) {
+    statusMessageText.value = operationErrorText(
+      "switch active device failed",
+      error,
+      "没能切换遥控器，请重试。",
+    );
+  }
+}
+
+/** 头部遥控器卡片区（2026-10-04 起）：连接态、电量与空状态「立即重新连接」。 */
 const connectionReady = computed(() => {
   const phase = connectionInfo.value?.phase;
   return phase === "ready" || phase === "streaming";
@@ -2774,14 +2853,13 @@ const connectionTone = computed(() =>
       ? "success"
       : "pending",
 );
-const reconnectBusy = ref(false);const reconnectLabel = computed(() =>
+const reconnectBusy = ref(false);
+const reconnectLabel = computed(() =>
   reconnectBusy.value
     ? t("连接中…")
     : mobileOnlyControl.value
       ? t("连接实体遥控器")
-      : connectionReady.value
-        ? t("重新连接")
-        : t("立即连接"),
+      : t("立即重新连接"),
 );
 const reconnectDisabled = computed(
   () => reconnectBusy.value || props.runtime?.platform.bleScanAvailable === false,
@@ -2877,6 +2955,13 @@ onMounted(async () => {
   savedSnapshot.value = JSON.parse(JSON.stringify(loaded)) as ButtonMappings;
   mappingsLoaded.value = true;
   mappingSnapshot.value = snapshot;
+  // 多遥控器（2026-12-24）：轮询设备列表——≥2 台在线时显示切换条；
+  // 当前设备变化（点切换条或操作实体遥控器）时重载该设备的按键映射。
+  // 放在首批必需数据就绪与卸载检查之后：初始加载期已卸载页面不得再注册轮询。
+  void refreshRemoteDevices();
+  devicePollTimer = setInterval(() => {
+    void refreshRemoteDevices();
+  }, 1_000);
   if (props.initialProfileId && profileScope) {
     await profileScope.load();
     profileScope.select(props.initialProfileId);
@@ -3015,6 +3100,10 @@ onMounted(async () => {
 
 onUnmounted(() => {
   unmounted = true;
+  if (devicePollTimer) {
+    clearInterval(devicePollTimer);
+    devicePollTimer = undefined;
+  }
   releaseGestureLearningSuspension();
   releasePageResources();
   reportFrontendEvent({
@@ -3049,13 +3138,53 @@ onUnmounted(() => {
         <p class="page-subtitle">{{ t("点击按键进行设置") }}</p>
       </div>
       <div class="mapping-header-controls">
-        <!-- 遥控器信息卡片：型号 + 状态/电量 + 重新连接。 -->
-        <div class="remote-info-card" :class="{ connected: connectionReady || mobileOnlyControl }">
-          <div class="remote-info-main">
-            <strong>{{ remoteInfoTitle }}</strong>
-            <span v-if="!showAccessDeniedHint" class="remote-info-status">
-              <span class="status-dot" :class="mobileOnlyControl ? 'success' : connectionTone"></span>{{ remoteInfoStatus }}
-              <BatteryIndicator v-if="connectionReady" :connection="connectionInfo" />
+        <div
+          v-if="visibleDeviceSnapshots.length"
+          ref="remoteCardRow"
+          class="remote-card-row"
+          @wheel="handleRemoteCardsWheel"
+          @keydown="handleRemoteCardsKeydown"
+          @pointerdown="startRemoteCardsDrag"
+          @pointermove="moveRemoteCardsDrag"
+          @pointerup="endRemoteCardsDrag"
+          @pointercancel="endRemoteCardsDrag"
+          @click.capture="handleRemoteCardsClickCapture"
+        >
+          <RemoteDeviceCard
+            v-for="device in visibleDeviceSnapshots"
+            :key="device.deviceId"
+            :title="remoteDeviceTitle(device)"
+            :system-name="remoteDeviceSystemName(device)"
+            :status="remoteDeviceStatus(device)"
+            :tone="remoteDeviceTone(device)"
+            :selected="device.active"
+            :data-remote-active="device.active ? 'true' : 'false'"
+            :connection="device.connection"
+            :repair-link-label="showAccessDeniedHint && device.active ? t('语音键无法使用，查看解决方法') : null"
+            @select="switchActiveDevice(device)"
+            @repair="emit('navigate', 'connection')"
+          />
+        </div>
+        <div
+          v-else
+          class="remote-device-card remote-device-empty remote-info-card"
+          :class="{ connected: connectionReady || mobileOnlyControl }"
+        >
+          <div class="remote-device-empty-head">
+            <svg class="remote-device-empty-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <rect x="7" y="2.6" width="10" height="18.8" rx="3" stroke="currentColor" stroke-width="1.4" />
+              <circle cx="12" cy="7" r="1.4" stroke="currentColor" stroke-width="1.2" />
+              <path d="M9.7 12.3h4.6M9.7 15.2h4.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
+            </svg>
+            <span v-if="!showAccessDeniedHint" class="remote-device-empty-status remote-info-status">
+              <span
+                v-if="mobileOnlyControl"
+                class="status-dot success"
+              ></span>{{ mobileOnlyControl ? `${remoteInfoTitle} ${remoteInfoStatus}` : connectionPhaseLabel(connectionInfo?.phase ?? "idle") }}
+              <BatteryIndicator
+                v-if="connectionReady && !mobileOnlyControl"
+                :connection="connectionInfo"
+              />
             </span>
             <button
               v-else
@@ -3067,7 +3196,7 @@ onUnmounted(() => {
             </button>
           </div>
           <button
-            class="secondary-button"
+            class="secondary-button remote-device-action remote-device-empty-action"
             type="button"
             :disabled="reconnectDisabled"
             :title="reconnectTitle"
@@ -3083,6 +3212,7 @@ onUnmounted(() => {
       v-if="profileScopeAvailable"
       class="profile-scope-block"
       @wheel="handleScopeChipsWheel"
+      @keydown="handleScopeChipsKeydown"
     >
     <div class="profile-scope-bar">
       <div
@@ -3149,7 +3279,7 @@ onUnmounted(() => {
     </div>
     </div>
 
-    <div class="mapping-scroll-area">
+    <div class="mapping-scroll-area" ref="mappingScrollArea">
 
     <!-- 桥接状态不再有独立行（2026-09-28）：状态收进头部开关右侧的行内圆点
          （title 悬停看文案），开启失败走底部提示条——独立行的 v-if 插入 /

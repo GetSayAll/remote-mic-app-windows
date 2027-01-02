@@ -235,6 +235,9 @@ pub const INTENT_GREETING: &[u8] = b"SayAllD2Intent/1\n";
 pub const INTENT_GREETING_V2: &[u8] = b"SayAllD2Intent/2\n";
 /// v3 握手：`d2=<改绑目标/空>` 与 `cast=<Chromecast 连接过滤目标/空>` 两行。
 pub const INTENT_GREETING_V3: &[u8] = b"SayAllD2Intent/3\n";
+/// v4 握手：`d2` / 逗号分隔的全部 Chromecast 地址 / 逗号分隔的全部在线遥控器地址。
+/// 多遥控器同连时采集器必须放行所有在线遥控器的连接帧，而非只放行活动设备。
+pub const INTENT_GREETING_V4: &[u8] = b"SayAllD2Intent/4\n";
 
 /// 意图通道声明的改绑目标。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -365,6 +368,24 @@ fn parse_intent_address(line: &[u8], prefix: &str) -> Result<IntentTarget, Strin
 }
 
 #[cfg(windows)]
+fn parse_intent_address_list(line: &[u8], prefix: &str) -> Result<Vec<u64>, String> {
+    let text = std::str::from_utf8(line).map_err(|_| "greeting_mismatch".to_owned())?;
+    let value = text
+        .trim_end()
+        .strip_prefix(prefix)
+        .ok_or_else(|| "greeting_mismatch".to_owned())?;
+    if value.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut addresses = Vec::new();
+    for part in value.split(',') {
+        let address = u64::from_str_radix(part, 16).map_err(|_| "greeting_mismatch".to_owned())?;
+        addresses.push(address & 0xFFFF_FFFF_FFFF);
+    }
+    Ok(addresses)
+}
+
+#[cfg(windows)]
 fn wait_pipe(name: &str) -> windows::Win32::Foundation::HANDLE {
     loop {
         match create_intent_pipe(name) {
@@ -374,42 +395,54 @@ fn wait_pipe(name: &str) -> windows::Win32::Foundation::HANDLE {
     }
 }
 
-/// 应用侧握手：v3 同时携带 D2 改绑目标与 ETW 连接过滤目标。
-/// `d2=` 只在 ETW 接管派发时非空；`cast=` 在 Chromecast 激活时填当前地址，
-/// 让采集器把目标连接的小尺寸 HID 通知转发进来（不触发 D2 改绑）。
+/// 应用侧握手：v4 同时携带 D2 改绑目标、全部 Chromecast 地址与全部在线遥控器地址。
+/// `d2=` 只在 ETW 接管派发时非空；`cast=` 让采集器把全部 Chromecast 连接的
+/// 小尺寸 HID 通知转发进来（不触发 D2 改绑）；`remotes=` 让采集器不过滤其它
+/// 在线遥控器的连接帧。
 #[cfg(windows)]
 fn intent_greeting(d2_rebind_allowed: &AtomicBool) -> Vec<u8> {
-    let active_address = crate::ble::active_remote_address();
-    let cast_address = if crate::ble::active_remote_model() == Some(crate::RemoteModel::Chromecast)
-    {
-        active_address
-    } else {
-        None
-    };
+    let d2_target = crate::ble::d2_rebind_target_address();
+    let live = crate::ble::live_remote_sessions();
+    let casts: Vec<u64> = live
+        .iter()
+        .filter(|(_, model)| *model == crate::RemoteModel::Chromecast)
+        .map(|(address, _)| *address)
+        .collect();
+    let remotes: Vec<u64> = live.iter().map(|(address, _)| *address).collect();
     intent_greeting_for(
         d2_rebind_allowed.load(Ordering::Relaxed),
-        active_address,
-        cast_address,
+        d2_target,
+        &casts,
+        &remotes,
     )
 }
 
 #[cfg(windows)]
 fn intent_greeting_for(
     d2_rebind_allowed: bool,
-    active_address: Option<u64>,
-    cast_address: Option<u64>,
+    d2_target_address: Option<u64>,
+    cast_addresses: &[u64],
+    remote_addresses: &[u64],
 ) -> Vec<u8> {
-    let d2_address = d2_rebind_allowed.then_some(active_address).flatten();
+    let d2_address = d2_rebind_allowed.then_some(d2_target_address).flatten();
     let format_address = |address: Option<u64>| match address {
         Some(address) => format!("{address:012X}"),
         None => String::new(),
     };
-    let mut greeting = Vec::from(INTENT_GREETING_V3);
+    let format_list = |addresses: &[u64]| {
+        addresses
+            .iter()
+            .map(|address| format!("{address:012X}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let mut greeting = Vec::from(INTENT_GREETING_V4);
     greeting.extend_from_slice(
         format!(
-            "d2={}\ncast={}\n",
+            "d2={}\ncast={}\nremotes={}\n",
             format_address(d2_address),
-            format_address(cast_address)
+            format_list(cast_addresses),
+            format_list(remote_addresses)
         )
         .as_bytes(),
     );
@@ -422,7 +455,8 @@ pub struct IntentLink {
     file: std::fs::File,
     pid: u32,
     target: IntentTarget,
-    cast_target: Option<u64>,
+    cast_targets: Vec<u64>,
+    remote_addresses: Vec<u64>,
 }
 
 #[cfg(windows)]
@@ -435,31 +469,29 @@ impl IntentLink {
             .open(&name)
             .map_err(|error| format!("open: {error}"))?;
         let first = read_greeting_line(&mut file)?;
-        let (target, cast_target) = if first == INTENT_GREETING {
-            (IntentTarget::Legacy, None)
+        let (target, cast_targets, remote_addresses) = if first == INTENT_GREETING {
+            (IntentTarget::Legacy, Vec::new(), Vec::new())
         } else if first == INTENT_GREETING_V2 {
             let second = read_greeting_line(&mut file)?;
-            (parse_intent_address(&second, "addr=")?, None)
+            (
+                parse_intent_address(&second, "addr=")?,
+                Vec::new(),
+                Vec::new(),
+            )
         } else if first == INTENT_GREETING_V3 {
             let second = read_greeting_line(&mut file)?;
             let third = read_greeting_line(&mut file)?;
             let target = parse_intent_address(&second, "d2=")?;
-            let cast_text =
-                std::str::from_utf8(&third).map_err(|_| "greeting_mismatch".to_owned())?;
-            let cast_value = cast_text
-                .trim_end()
-                .strip_prefix("cast=")
-                .ok_or_else(|| "greeting_mismatch".to_owned())?;
-            let cast_target = if cast_value.is_empty() {
-                None
-            } else {
-                Some(
-                    u64::from_str_radix(cast_value, 16)
-                        .map_err(|_| "greeting_mismatch".to_owned())?
-                        & 0xFFFF_FFFF_FFFF,
-                )
-            };
-            (target, cast_target)
+            let casts = parse_intent_address_list(&third, "cast=")?;
+            (target, casts, Vec::new())
+        } else if first == INTENT_GREETING_V4 {
+            let second = read_greeting_line(&mut file)?;
+            let third = read_greeting_line(&mut file)?;
+            let fourth = read_greeting_line(&mut file)?;
+            let target = parse_intent_address(&second, "d2=")?;
+            let casts = parse_intent_address_list(&third, "cast=")?;
+            let remotes = parse_intent_address_list(&fourth, "remotes=")?;
+            (target, casts, remotes)
         } else {
             return Err("greeting_mismatch".to_owned());
         };
@@ -467,7 +499,8 @@ impl IntentLink {
             file,
             pid,
             target,
-            cast_target,
+            cast_targets,
+            remote_addresses,
         })
     }
 
@@ -479,9 +512,19 @@ impl IntentLink {
         self.target
     }
 
-    /// Chromecast 激活时的连接过滤地址（仅用于 ETW 目标连接过滤，不触发 D2 改绑）。
+    /// Chromecast 连接过滤地址列表（仅用于 ETW 目标连接过滤，不触发 D2 改绑）。
+    pub fn cast_targets(&self) -> &[u64] {
+        &self.cast_targets
+    }
+
+    /// 兼容 v3 单目标读取。
     pub fn cast_target(&self) -> Option<u64> {
-        self.cast_target
+        self.cast_targets.first().copied()
+    }
+
+    /// 在线遥控器地址列表（采集器放行全部在线设备）。
+    pub fn remote_addresses(&self) -> &[u64] {
+        &self.remote_addresses
     }
 
     /// 服务器进程退出/管道断开时返回 false。
@@ -926,23 +969,33 @@ addr=E85540B1B76B
         // ETW 未接管派发（启动前/统计丢失/未绑定）：D2 目标必须为空，
         // 采集器据此恢复原生键盘，不能保持改绑态断键。
         assert_eq!(
-            intent_greeting_for(false, Some(0x0123_4567_89AB), None),
-            b"SayAllD2Intent/3\nd2=\ncast=\n".as_slice()
+            intent_greeting_for(
+                false,
+                Some(0x0123_4567_89AB),
+                &[0x0123_4567_89AB],
+                &[0x0123_4567_89AB]
+            ),
+            b"SayAllD2Intent/4\nd2=\ncast=0123456789AB\nremotes=0123456789AB\n".as_slice()
         );
         // ETW 已接管派发且遥控器已连接：上报 D2 地址，按目标定向改绑。
         assert_eq!(
-            intent_greeting_for(true, Some(0x0123_4567_89AB), None),
-            b"SayAllD2Intent/3\nd2=0123456789AB\ncast=\n".as_slice()
+            intent_greeting_for(true, Some(0x0123_4567_89AB), &[], &[0x0123_4567_89AB]),
+            b"SayAllD2Intent/4\nd2=0123456789AB\ncast=\nremotes=0123456789AB\n".as_slice()
         );
-        // Chromecast 激活：D2 为空（不改绑），cast 地址用于 ETW 连接过滤。
+        // 多遥控器：全部 Chromecast 与全部在线地址都随握手下发。
         assert_eq!(
-            intent_greeting_for(false, Some(0x0123_4567_89AB), Some(0x0123_4567_89AB)),
-            b"SayAllD2Intent/3\nd2=\ncast=0123456789AB\n".as_slice()
+            intent_greeting_for(
+                false,
+                Some(0x0123_4567_89AB),
+                &[0x0123_4567_89AB, 0x00AA_BBCC_DDEE],
+                &[0x0123_4567_89AB, 0x00AA_BBCC_DDEE, 0x0F1E_2D3C_4B5A],
+            ),
+            b"SayAllD2Intent/4\nd2=\ncast=0123456789AB,00AABBCCDDEE\nremotes=0123456789AB,00AABBCCDDEE,0F1E2D3C4B5A\n".as_slice()
         );
         // 无连接遥控器：无论 ETW 状态都保持空目标。
         assert_eq!(
-            intent_greeting_for(true, None, None),
-            b"SayAllD2Intent/3\nd2=\ncast=\n".as_slice()
+            intent_greeting_for(true, None, &[], &[]),
+            b"SayAllD2Intent/4\nd2=\ncast=\nremotes=\n".as_slice()
         );
     }
 
@@ -968,6 +1021,36 @@ addr=E85540B1B76B
         let link = IntentLink::open(pid).expect("open v3 intent pipe");
         assert_eq!(link.target(), IntentTarget::None);
         assert_eq!(link.cast_target(), Some(0x0123_4567_89AB));
+        drop(link);
+        let _ = server.join();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn intent_pipe_v4_carries_multiple_cast_and_remote_addresses() {
+        use windows::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows::Win32::Storage::FileSystem::WriteFile;
+        use windows::Win32::System::Pipes::{ConnectNamedPipe, DisconnectNamedPipe};
+        let pid = std::process::id() ^ 0x5A5A;
+        let name = format!("{INTENT_PIPE_NAME_PREFIX}{pid}");
+        let handle = create_intent_pipe(&name).expect("create test pipe");
+        let raw = handle.0 as usize;
+        let server = std::thread::spawn(move || {
+            let handle = HANDLE(raw as *mut std::ffi::c_void);
+            let _ = unsafe { ConnectNamedPipe(handle, None) };
+            let greeting = b"SayAllD2Intent/4\nd2=\ncast=0123456789AB,00AABBCCDDEE\nremotes=0123456789AB,00AABBCCDDEE,0F1E2D3C4B5A\n";
+            let _ = unsafe { WriteFile(handle, Some(greeting), None, None) };
+            std::thread::sleep(Duration::from_millis(200));
+            let _ = unsafe { DisconnectNamedPipe(handle) };
+            let _ = unsafe { CloseHandle(handle) };
+        });
+        let link = IntentLink::open(pid).expect("open v4 intent pipe");
+        assert_eq!(link.target(), IntentTarget::None);
+        assert_eq!(link.cast_targets(), &[0x0123_4567_89AB, 0x00AA_BBCC_DDEE]);
+        assert_eq!(
+            link.remote_addresses(),
+            &[0x0123_4567_89AB, 0x00AA_BBCC_DDEE, 0x0F1E_2D3C_4B5A]
+        );
         drop(link);
         let _ = server.join();
     }

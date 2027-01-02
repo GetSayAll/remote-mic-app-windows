@@ -66,6 +66,40 @@ describe("按键页结构与样式同步", () => {
     expect(styles).toContain(".scope-chips.is-dragging .scope-chip");
   });
 
+  it("多设备时标题区不被压缩换行，设备卡片行承担横向溢出", () => {
+    const copy = styles.match(/(?:^|\n)\.mapping-header-copy\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(copy).toContain("flex: 0 0 auto");
+    const controls =
+      styles.match(/(?:^|\n)\.mapping-header-controls\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(controls).toContain("flex: 1 1 0");
+    expect(controls).toContain("min-width: 0");
+    expect(styles).toMatch(
+      /\.mapping-header-copy h1,\s*\.mapping-header-copy \.page-subtitle\s*\{[^}]*white-space:\s*nowrap/,
+    );
+  });
+
+  it("设备卡片行与键位方案胶囊行一样单行横向滚动、隐藏滚动条并支持拖拽/方向键/滚轮", () => {
+    const rule = styles.match(/(?:^|\n)\.remote-card-row\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(rule).toContain("padding: 8px");
+    expect(rule).toContain("margin: -6px");
+    expect(rule).toContain("flex-wrap: nowrap");
+    expect(rule).toContain("overflow-x: auto");
+    expect(rule).toContain("overflow-y: hidden");
+    expect(rule).toContain("scrollbar-width: none");
+    expect(rule).toContain("justify-content: flex-start");
+    expect(styles).toContain("body.pointer-nav .remote-device-card:focus-visible { outline: none; }");
+    expect(styles).toMatch(
+      /\.connection-device-card \.card-title-row p\s*\{[^}]*white-space:\s*nowrap/,
+    );
+    expect(pageSource).toContain('@wheel="handleRemoteCardsWheel"');
+    expect(pageSource).toContain('@keydown="handleRemoteCardsKeydown"');
+    expect(pageSource).toContain('@pointerdown="startRemoteCardsDrag"');
+    expect(pageSource).toContain('@click.capture="handleRemoteCardsClickCapture"');
+    expect(pageSource).toContain('@keydown="handleScopeChipsKeydown"');
+    expect(styles).toContain(".remote-card-row::-webkit-scrollbar { display: none; }");
+    expect(styles).toContain(".remote-card-row.is-dragging .remote-device-card");
+  });
+
   it("画布纵向压缩后键位方案提示显示时 TV 卡在 800 高窗口内完整可见", () => {
     expect(pageSource).toContain("const CARD_GAP_EXTRA = 2;");
     expect(pageSource).toContain("const CARD_CENTER_OFFSET = 1;");

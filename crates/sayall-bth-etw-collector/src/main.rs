@@ -156,6 +156,12 @@ mod collector {
             logger.log("result=err reason=allow_invalid");
             return std::process::ExitCode::from(3);
         };
+        let fg_allow = allow.clone();
+        let foreground_host_started =
+            sayall_windows::foreground_relay::spawn_host(move |pid| fg_allow.verify(pid).is_ok());
+        logger.log(&format!(
+            "foreground_host started={foreground_host_started}"
+        ));
 
         // D2 改绑守卫（可选）：意图管道（属主经 relay.allow 校验）+ 应用在线
         // → 请求改绑；否则请求恢复。驱动操作与状态标记由 SYSTEM 服务执行
@@ -480,14 +486,22 @@ mod collector {
     /// 尚未看到目标连接完成事件时不过滤（回落，应用侧仍有地址绑定兜底）。
     #[derive(Default)]
     struct ConnectionFilter {
-        target: Option<u64>,
+        targets: BTreeSet<u64>,
         by_address: BTreeMap<u64, u16>,
         by_connection: BTreeMap<u16, u64>,
     }
 
     impl ConnectionFilter {
+        #[cfg(test)]
         fn set_target(&mut self, target: Option<u64>) {
-            self.target = target;
+            self.targets.clear();
+            if let Some(target) = target {
+                self.targets.insert(target);
+            }
+        }
+
+        fn set_targets(&mut self, targets: impl IntoIterator<Item = u64>) {
+            self.targets = targets.into_iter().collect();
         }
 
         fn observe(&mut self, frame: &EtwFrame) {
@@ -510,9 +524,9 @@ mod collector {
         }
 
         fn suppresses(&self, frame: &EtwFrame) -> bool {
-            let Some(target) = self.target else {
+            if self.targets.is_empty() {
                 return false;
-            };
+            }
             let connection = match frame {
                 EtwFrame::KeyReport { connection, .. }
                 | EtwFrame::Discovery { connection, .. }
@@ -520,16 +534,11 @@ mod collector {
                 | EtwFrame::CastNotification { connection, .. } => *connection,
                 _ => return false,
             };
-            // 已知属于其他地址的连接：一律不转发。目标映射缺失（旧链路在采集器
-            // 启动前建立）时，也不能让非目标设备的发现帧在切换窗口内被应用误绑。
+            // 多遥控器：放行全部在线遥控器地址；只丢弃已知不在允许集合内的
+            // 其它 BLE 设备。未知连接必须放行——A3 HOGP 常驻链路在升级/重启后
+            // 没有 ConnectionComplete，应用侧需要首通知兜底绑定。
             if let Some(&address) = self.by_connection.get(&connection) {
-                if address != target {
-                    return true;
-                }
-            }
-            // 目标连接已映射：只放行目标连接。
-            if let Some(&target_connection) = self.by_address.get(&target) {
-                return connection != target_connection;
+                return !self.targets.contains(&address);
             }
             false
         }
@@ -540,25 +549,38 @@ mod collector {
     /// 该连接上的 AB5E 发现/0x0064 报告不再交给 RC003 管线；只转发小尺寸通知。
     #[derive(Default)]
     struct CastRouting {
+        /// CastDiscovery（Google 键服务发现）确认的连接。
         connections: BTreeSet<u16>,
+        /// 应用声明目标地址后按 ConnectionComplete 关联的连接。
+        declared_connections: BTreeSet<u16>,
         by_connection: BTreeMap<u16, u64>,
-        cast_target: Option<u64>,
+        cast_targets: BTreeSet<u64>,
     }
 
     impl CastRouting {
+        #[cfg(test)]
         fn set_cast_target(&mut self, target: Option<u64>) {
-            if self.cast_target == target {
+            let targets: Vec<u64> = target.into_iter().collect();
+            self.set_cast_targets(&targets);
+        }
+
+        fn set_cast_targets(&mut self, targets: &[u64]) {
+            let next: BTreeSet<u64> = targets.iter().copied().collect();
+            if self.cast_targets == next {
                 return;
             }
-            self.cast_target = target;
-            self.connections.clear();
-            if let Some(target) = target {
-                for (connection, address) in &self.by_connection {
-                    if *address == target {
-                        self.connections.insert(*connection);
-                    }
+            self.cast_targets = next;
+            self.declared_connections.clear();
+            for (connection, address) in &self.by_connection {
+                if self.cast_targets.contains(address) {
+                    self.declared_connections.insert(*connection);
                 }
             }
+        }
+
+        fn is_cast_connection(&self, connection: u16) -> bool {
+            self.connections.contains(&connection)
+                || self.declared_connections.contains(&connection)
         }
 
         fn observe(&mut self, frame: &EtwFrame) {
@@ -575,12 +597,14 @@ mod collector {
                     let value = address_u64(address);
                     self.by_connection.insert(*connection, value);
                     self.connections.remove(connection);
-                    if self.cast_target == Some(value) {
-                        self.connections.insert(*connection);
+                    self.declared_connections.remove(connection);
+                    if self.cast_targets.contains(&value) {
+                        self.declared_connections.insert(*connection);
                     }
                 }
                 EtwFrame::Disconnected { connection, .. } => {
                     self.connections.remove(connection);
+                    self.declared_connections.remove(connection);
                     self.by_connection.remove(connection);
                 }
                 _ => {}
@@ -590,7 +614,7 @@ mod collector {
         fn suppresses(&self, frame: &EtwFrame) -> bool {
             match frame {
                 EtwFrame::Discovery { connection, .. } | EtwFrame::KeyReport { connection, .. } => {
-                    self.connections.contains(connection)
+                    self.is_cast_connection(*connection)
                 }
                 EtwFrame::CastDiscovery { .. } => false,
                 EtwFrame::CastNotification {
@@ -605,13 +629,13 @@ mod collector {
                         sayall_windows::chromecast::CastKeyNotification::Press(_)
                             | sayall_windows::chromecast::CastKeyNotification::Release
                     );
-                    if !self.connections.contains(connection) {
+                    if !self.is_cast_connection(*connection) {
                         // 升级/服务重启时 A3 的 HOGP 链路通常已经存在，采集器看不到它的
                         // ConnectionComplete，连接表为空。此时按已知 A3 HID 报告形态
                         // 放行给应用的首通知绑定：FW 26.0 为 1 字节 `[code]` 短包，
                         // 旧固件为 2 字节 `[code, 0x00]` / 3 字节 `[0x01, code, 0x00]` 等
                         // 已认可布局。仍拒绝其它连接上已知地址不匹配或非按键报告形态的通知。
-                        let unmapped_target_fallback = self.cast_target.is_some()
+                        let unmapped_target_fallback = !self.cast_targets.is_empty()
                             && !self.by_connection.contains_key(connection)
                             && !truncated
                             && (1..=5).contains(&payload.len())
@@ -657,10 +681,15 @@ mod collector {
             &mut self,
             allow: &AllowList,
             logger: &Logger,
-        ) -> (bool, IntentTarget, Option<u64>) {
+        ) -> (bool, IntentTarget, Vec<u64>, Vec<u64>) {
             if let Some(link) = &self.link {
                 if link.alive() {
-                    return (true, link.target(), link.cast_target());
+                    return (
+                        true,
+                        link.target(),
+                        link.cast_targets().to_vec(),
+                        link.remote_addresses().to_vec(),
+                    );
                 }
                 self.link = None;
             }
@@ -669,26 +698,24 @@ mod collector {
                     match IntentLink::open(pid) {
                         Ok(link) => {
                             let target = link.target();
-                            let cast_target = link.cast_target();
+                            let cast_targets = link.cast_targets().to_vec();
+                            let remote_addresses = link.remote_addresses().to_vec();
                             logger.log(&format!(
-                                "d2_intent state=on pid={pid} target={} cast_target={}",
+                                "d2_intent state=on pid={pid} target={} cast_targets={} remotes={}",
                                 intent_target_label(target),
-                                if cast_target.is_some() {
-                                    "address"
-                                } else {
-                                    "none"
-                                }
+                                cast_targets.len(),
+                                remote_addresses.len()
                             ));
                             self.logged = Some(true);
                             self.link = Some(link);
-                            return (true, target, cast_target);
+                            return (true, target, cast_targets, remote_addresses);
                         }
                         Err(reason) => {
                             if self.logged != Some(false) {
                                 logger.log(&format!("d2_intent state=off reason=open:{reason}"));
                                 self.logged = Some(false);
                             }
-                            return (false, IntentTarget::None, None);
+                            return (false, IntentTarget::None, Vec::new(), Vec::new());
                         }
                     }
                 }
@@ -697,7 +724,7 @@ mod collector {
                 logger.log("d2_intent state=off");
                 self.logged = Some(false);
             }
-            (false, IntentTarget::None, None)
+            (false, IntentTarget::None, Vec::new(), Vec::new())
         }
     }
 
@@ -719,19 +746,25 @@ mod collector {
         cast_routing: &Arc<Mutex<CastRouting>>,
         logger: &Logger,
     ) {
-        let (intent_on, target, cast_target) = intent.state(allow, logger);
+        let (intent_on, target, cast_targets, remote_addresses) = intent.state(allow, logger);
         let target_present = !matches!(target, IntentTarget::None);
         let target_address = match target {
             IntentTarget::Address(address) => Some(address),
             _ => None,
         };
-        // D2 未接管（如 Chromecast）时仍按 cast 地址过滤目标连接，
-        // 避免把其它 BLE 设备的小通知转发给应用。
+        // 多遥控器：采集器放行全部在线遥控器（含全部 Chromecast）的连接帧；
+        // 旧版 v3 握手只有单个目标时退回按 d2/cast 单地址放行。
+        let mut allowed: Vec<u64> = remote_addresses;
+        for address in cast_targets.iter().copied().chain(target_address) {
+            if !allowed.contains(&address) {
+                allowed.push(address);
+            }
+        }
         if let Ok(mut filter) = connection_filter.lock() {
-            filter.set_target(target_address.or(cast_target));
+            filter.set_targets(allowed);
         }
         if let Ok(mut routing) = cast_routing.lock() {
-            routing.set_cast_target(cast_target);
+            routing.set_cast_targets(&cast_targets);
         }
         let Some(guard) = guard.as_mut() else {
             return;
@@ -1320,6 +1353,7 @@ mod collector {
     }
 
     /// 读取 allow 文件：`sha256=<64 hex>` + `path=<应用 exe 绝对路径>`。
+    #[derive(Clone)]
     struct AllowList {
         sha256: String,
         path: String,
@@ -1678,6 +1712,42 @@ mod collector {
         }
 
         #[test]
+        fn connection_filter_keeps_all_allowed_remote_addresses() {
+            use sayall_windows::bthport_etw::address_bytes;
+            let mut filter = ConnectionFilter::default();
+            let first = 0x0123_4567_89AB;
+            let second = 0x00AA_BBCC_DDEE;
+            let other = 0x0F1E_2D3C_4B5A;
+            filter.set_targets([first, second]);
+            filter.observe(&EtwFrame::ConnectionComplete {
+                connection: 1,
+                address: address_bytes(first),
+            });
+            filter.observe(&EtwFrame::ConnectionComplete {
+                connection: 2,
+                address: address_bytes(second),
+            });
+            filter.observe(&EtwFrame::ConnectionComplete {
+                connection: 3,
+                address: address_bytes(other),
+            });
+            for connection in [1, 2] {
+                assert!(!filter.suppresses(&EtwFrame::KeyReport {
+                    connection,
+                    truncated: false,
+                    expected_value_len: 8,
+                    usages: vec![0x0028],
+                }));
+            }
+            assert!(filter.suppresses(&EtwFrame::KeyReport {
+                connection: 3,
+                truncated: false,
+                expected_value_len: 8,
+                usages: vec![0x0028],
+            }));
+        }
+
+        #[test]
         fn connection_filter_drops_other_devices_when_target_mapped() {
             use sayall_windows::bthport_etw::address_bytes;
             let mut filter = ConnectionFilter::default();
@@ -1693,6 +1763,11 @@ mod collector {
                 expected_value_len: 8,
                 usages: vec![0x0028],
             }));
+            // 其它已知设备连接：丢弃；未知连接（如 A3 常驻 HOGP 无 ConnectionComplete）放行。
+            filter.observe(&EtwFrame::ConnectionComplete {
+                connection: 9,
+                address: address_bytes(0x0123_4567_89AB),
+            });
             assert!(filter.suppresses(&EtwFrame::KeyReport {
                 connection: 9,
                 truncated: false,
@@ -1703,13 +1778,25 @@ mod collector {
                 connection: 9,
                 mentions_rc003: true,
             }));
+            assert!(!filter.suppresses(&EtwFrame::KeyReport {
+                connection: 12,
+                truncated: false,
+                expected_value_len: 8,
+                usages: vec![0x0028],
+            }));
             filter.observe(&EtwFrame::Disconnected {
                 connection: 7,
                 reason: None,
             });
-            // 目标断开后回落到不过滤（应用侧地址绑定兜底）。
-            assert!(!filter.suppresses(&EtwFrame::KeyReport {
+            // 多遥控器允许集合固定：已知非允许设备仍然丢弃，未知连接始终放行。
+            assert!(filter.suppresses(&EtwFrame::KeyReport {
                 connection: 9,
+                truncated: false,
+                expected_value_len: 8,
+                usages: vec![0x0028],
+            }));
+            assert!(!filter.suppresses(&EtwFrame::KeyReport {
+                connection: 12,
                 truncated: false,
                 expected_value_len: 8,
                 usages: vec![0x0028],

@@ -43,6 +43,21 @@ if (!placeholderOnly) {
       { cwd: root, stdio: "inherit" },
     );
   }
+  // dotnet publish 的 PreserveNewest 按时间戳判定，payload 中上次暂存的旧
+  // profiles/keyboard.json 比源码新时会被跳过（导致服务端缺少 Consumer 报告、
+  // SubmitConsumer 抛异常，管理员窗口退格/快捷键注入全失败）。显式覆盖并校验。
+  const profilesSource = path.join(brokerProject, "profiles");
+  const profilesTarget = path.join(payload, "profiles");
+  ensureDir(profilesTarget);
+  for (const entry of fs.readdirSync(profilesSource, { withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const source = path.join(profilesSource, entry.name);
+    const destination = path.join(profilesTarget, entry.name);
+    fs.copyFileSync(source, destination);
+    if (!fs.readFileSync(source).equals(fs.readFileSync(destination))) {
+      throw new Error(`profiles sync mismatch: ${entry.name}`);
+    }
+  }
   // RC003 ETW 采集器（Phase 2）：Rust 实现，随服务载荷一起分发；服务 shim 以
   // `--etw-child` 启动它（缺失时 shim 容忍，手机语音不受影响）。
   const cargo = process.env.CARGO || "cargo";

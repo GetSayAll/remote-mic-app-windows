@@ -113,6 +113,16 @@ describe("品牌字体（Oxanium）", () => {
     );
   });
 
+  it("更新完成弹窗标题里的 SayAll 使用侧栏同款品牌字（600 字重）", () => {
+    const updateDialog = readFileSync(
+      join(srcDir, "components", "UpdateCompletedDialog.vue"),
+      "utf8",
+    );
+    expect(updateDialog).toMatch(
+      /\.update-completed-brand\s*\{[^}]*font-family:\s*var\(--font-brand\)[^}]*font-weight:\s*600/,
+    );
+  });
+
   it("字体文件与 OFL 许可随包存在", () => {
     const font = readFileSync(join(process.cwd(), "public", "fonts", "oxanium-wght.ttf"));
     // TrueType 文件头；只校验类型和最低体量，避免把损坏/占位文件当字体。
@@ -234,5 +244,36 @@ describe("回眸与组合动作卡片跟随设置页材质", () => {
     expect(macros).toMatch(/\.steps-pane\s*\{[^}]*margin:\s*14px 0/);
     expect(macros).toMatch(/\.steps-pane\s*\{[^}]*border-radius:\s*12px/);
     expect(macros).not.toMatch(/\.steps-pane\s*\{[^}]*border-right/);
+  });
+});
+
+// 2027-01-02 Andy：showModal 打开的 <dialog> 位于 top layer，不继承 body 的
+// user-select: none，弹窗文字会被拖选；全局关闭之外单独给 dialog 钉住，弹窗内
+// 输入框例外仍保留可选。
+describe("原生窗口界面文字不可选中", () => {
+  it("全局与模态 <dialog> 都关闭文字选择", () => {
+    expect(css).toMatch(/html,\s*body\s*\{[^}]*user-select:\s*none/);
+    expect(css).toMatch(/(?:^|\n)dialog\s*\{[^}]*user-select:\s*none/);
+  });
+
+  it("输入框与可编辑区保留文字选择", () => {
+    expect(css).toMatch(/\[contenteditable="true"\]\s*\{[^}]*user-select:\s*text/);
+  });
+});
+
+// 2027-01-02 Andy：连接页（Mac 布局）「下载 iOS 或 Android App」胶囊颜色与向导
+// 保持一致（主题色底 + 主题色文字）；样式收在共享组件的 mac-style 变体里，向导不再重复覆盖。
+describe("移动端下载胶囊（连接页 Mac 布局与向导同色）", () => {
+  it("mac-style 下载胶囊使用主题色底与主题色文字", () => {
+    const section = readFileSync(
+      join(srcDir, "components", "MobileRemoteSection.vue"),
+      "utf8",
+    );
+    expect(section).toMatch(
+      /\.mobile-remote-card\.mac-style \.mobile-download-pill\s*\{[^}]*background:\s*var\(--accent-surface\)[^}]*color:\s*var\(--accent-text\)/,
+    );
+    expect(section).toMatch(
+      /\.mobile-remote-card\.mac-style \.mobile-download-pill:hover\s*\{[^}]*background:\s*var\(--accent-surface-strong\)/,
+    );
   });
 });

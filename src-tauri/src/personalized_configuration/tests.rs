@@ -481,6 +481,56 @@ fn oversized_audio_endpoint_is_ignored() {
 }
 
 #[test]
+fn device_button_mappings_export_round_trips_and_parses_leniently() {
+    let mut active = ButtonMappings::default();
+    active.actions.insert(
+        RemoteButton::Youtube,
+        ButtonActions {
+            single: shortcut_action(&[KeyCode::Escape]),
+            ..ButtonActions::default()
+        },
+    );
+    let mut devices = BTreeMap::new();
+    devices.insert("47545145a82a".to_owned(), active.clone());
+    devices.insert("c05d39c2d9db".to_owned(), ButtonMappings::default());
+
+    let outcome = build_export_with_devices(&sample_settings(), &active, &devices);
+    let value = serde_json::to_value(&outcome.file).unwrap();
+    assert!(value["deviceButtonMappings"]["47545145a82a"]["actions"]
+        .get("youtube")
+        .is_some());
+    assert!(value["deviceButtonMappings"].get("c05d39c2d9db").is_some());
+    let parsed = parse_import(value.to_string().as_bytes()).unwrap();
+    assert_eq!(parsed.device_mappings.len(), 2);
+    assert!(parsed.device_mappings["47545145a82a"]
+        .actions
+        .contains_key(&RemoteButton::Youtube));
+
+    // 旧格式（没有按设备表）保持省略该字段。
+    let legacy_shape =
+        serde_json::to_value(build_export(&sample_settings(), &active).file).unwrap();
+    assert!(legacy_shape.get("deviceButtonMappings").is_none());
+
+    // 坏 token / 单条坏映射只跳过该条；大小写 token 归一为小写。
+    let mut malformed = value.clone();
+    malformed["deviceButtonMappings"] = json!({
+        "C05D39C2D9DB": { "schemaVersion": 9, "enabled": true, "actions": {} },
+        "bad-token": { "schemaVersion": 9, "enabled": true, "actions": {} },
+        "001122334455": "broken",
+        "47545145a82a": 42
+    });
+    let parsed = parse_import(malformed.to_string().as_bytes()).unwrap();
+    assert_eq!(
+        parsed
+            .device_mappings
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec!["c05d39c2d9db"]
+    );
+}
+
+#[test]
 fn hostile_inputs_never_panic() {
     // Crash red line: parsing is untrusted input; every payload must return
     // Ok or Err, never panic (no unwrap/index/overflow reachable from here).

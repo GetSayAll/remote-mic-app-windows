@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
@@ -210,6 +211,24 @@ pub struct RawInputSnapshot {
     /// 所以「键盘报文是否仍在到达」才是"原生交付是否真的在发生"的直接证据。
     #[serde(skip)]
     pub last_keyboard_report_at: Option<Instant>,
+    /// 多遥控器（2026-12-25）：按设备 token 记录最近一次遥控器**键盘报文**时刻。
+    ///
+    /// `OrdinaryGate` 必须按本设备判断原生交付活性：另一台正常遥控器的 Raw
+    /// 报文不能让本设备（D2 改绑后仅 ETW）被误判为原生仍活跃而丢键；反向也
+    /// 不能让本设备的旧报文影响另一台。无设备标识的旧路径仍读全局字段。
+    #[serde(skip)]
+    pub last_keyboard_report_at_by_device: BTreeMap<String, Instant>,
+}
+
+impl RawInputSnapshot {
+    /// 记录一次已归因的遥控器键盘报文。`device = None` 只更新旧全局时间戳。
+    pub fn record_keyboard_report(&mut self, device: Option<&str>, at: Instant) {
+        self.last_keyboard_report_at = Some(at);
+        if let Some(token) = device {
+            self.last_keyboard_report_at_by_device
+                .insert(token.to_owned(), at);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,6 +247,85 @@ impl RawKeyboardEvent {
     pub fn button(self) -> Option<RemoteButton> {
         button_for_keyboard(self.virtual_key, self.make_code)
     }
+}
+
+const RECENT_REMOTE_EDGE_RETENTION: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone)]
+struct RecentRemoteEdge {
+    device: String,
+    button: RemoteButton,
+    is_pressed: bool,
+    at: Instant,
+}
+
+static RECENT_REMOTE_EDGES: Mutex<Vec<RecentRemoteEdge>> = Mutex::new(Vec::new());
+
+fn remote_edge_store() -> std::sync::MutexGuard<'static, Vec<RecentRemoteEdge>> {
+    RECENT_REMOTE_EDGES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn prune_recent_remote_edges(edges: &mut Vec<RecentRemoteEdge>, now: Instant) {
+    edges.retain(|item| now.saturating_duration_since(item.at) < RECENT_REMOTE_EDGE_RETENTION);
+}
+
+/// 记录一条已精确归因（带 BLE 地址 token）的 Raw Input 小米按键边沿，供 RC003
+/// ETW 连接按同一次物理按压反查设备身份（与 Chromecast 的 Raw↔ETW 关联同法）。
+/// 同设备同键同沿只保留最新一条，避免按键自动重复留下陈旧令牌。
+pub fn note_recent_remote_edge(device: &str, button: RemoteButton, is_pressed: bool, at: Instant) {
+    let mut edges = remote_edge_store();
+    prune_recent_remote_edges(&mut edges, at);
+    edges.retain(|item| {
+        !(item.device == device && item.button == button && item.is_pressed == is_pressed)
+    });
+    edges.push(RecentRemoteEdge {
+        device: device.to_owned(),
+        button,
+        is_pressed,
+        at,
+    });
+}
+
+/// ETW 边沿匹配最近一条未消费的 Raw 边沿（同键、同按下/松开沿），返回设备 token。
+/// 一压一取，避免多条物理按压共享令牌。
+pub fn take_recent_remote_edge(
+    button: RemoteButton,
+    is_pressed: bool,
+    within: Duration,
+) -> Option<String> {
+    let now = Instant::now();
+    let mut edges = remote_edge_store();
+    prune_recent_remote_edges(&mut edges, now);
+    let index = edges.iter().position(|item| {
+        item.button == button
+            && item.is_pressed == is_pressed
+            && now.saturating_duration_since(item.at) <= within
+    })?;
+    Some(edges.remove(index).device)
+}
+
+/// 已绑定设备（token 已知）消费掉自己那条 Raw 边沿，避免旧边沿留给其它未绑定连接误用。
+pub fn consume_recent_remote_edge_for(
+    device: &str,
+    button: RemoteButton,
+    is_pressed: bool,
+    within: Duration,
+) -> bool {
+    let now = Instant::now();
+    let mut edges = remote_edge_store();
+    prune_recent_remote_edges(&mut edges, now);
+    let Some(index) = edges.iter().position(|item| {
+        item.device == device
+            && item.button == button
+            && item.is_pressed == is_pressed
+            && now.saturating_duration_since(item.at) <= within
+    }) else {
+        return false;
+    };
+    edges.remove(index);
+    true
 }
 
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
@@ -258,6 +356,25 @@ pub fn normalize_device_path(path: &str) -> String {
     path.trim().to_ascii_lowercase()
 }
 
+/// 从 Raw Input 设备路径解析 BLE 地址（`..._rev&..._<12 位十六进制>#...`）。
+/// 用于把离线/暂停设备的热插拔与按键唤醒归因到对应设备；解析不出返回 None。
+pub fn remote_address_from_path(path: &str) -> Option<u64> {
+    let normalized = normalize_device_path(path);
+    // 路径形如 `\\?\hid#{guid}_dev_vid&012717_pid&32b8_rev&00a4_<12hex>#instance`；
+    // 前面还有一段 `#` 分隔的接口 GUID，不能只取第一个 `#` 之前。
+    for segment in normalized.split('#') {
+        let Some((_, token)) = segment.rsplit_once('_') else {
+            continue;
+        };
+        if token.len() == 12 && token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            if let Ok(address) = u64::from_str_radix(token, 16) {
+                return Some(address);
+            }
+        }
+    }
+    None
+}
+
 /// 指定目标后，Raw Input 报文是否属于"应用正在用的那支"（2026-10-13 现场，纯逻辑便于单测）。
 ///
 /// - `target = Some(address)`：**只认这个地址**——绑定路径与同地址的其他实例路径都算；
@@ -267,9 +384,24 @@ pub fn normalize_device_path(path: &str) -> String {
 /// - `target = None`（还没连任何一支）：沿用旧行为——只认绑定路径。
 pub fn report_path_accepted(bound_path: &str, target: Option<u64>, report_path: &str) -> bool {
     match target {
-        Some(address) => crate::remote_target::matches_address(report_path, address),
-        None => normalize_device_path(report_path) == normalize_device_path(bound_path),
+        Some(address) => report_path_accepted_for_targets(bound_path, &[address], report_path),
+        None => report_path_accepted_for_targets(bound_path, &[], report_path),
     }
+}
+
+/// 多遥控器（2026-12-24，对齐 Mac 同时连接多只遥控器）：`targets` 为已连接/在用的
+/// 全部遥控器地址，报文属于**任一**一支即接受；集合为空时沿用旧行为（只认绑定路径）。
+pub fn report_path_accepted_for_targets(
+    bound_path: &str,
+    targets: &[u64],
+    report_path: &str,
+) -> bool {
+    if targets.is_empty() {
+        return normalize_device_path(report_path) == normalize_device_path(bound_path);
+    }
+    targets
+        .iter()
+        .any(|address| crate::remote_target::matches_address(report_path, *address))
 }
 
 /// 报告流间隔的日志判据（纯函数，单测覆盖）。
@@ -306,13 +438,29 @@ pub fn select_single_device_path(paths: &[String]) -> Result<String, DevicePathE
 ///   之间绑错设备（用户按 A 支、程序听 B 支），比暂时不绑定更糟。
 pub fn filter_paths_for_target(paths: &[String], target: Option<u64>) -> Vec<String> {
     match target {
-        None => paths.to_vec(),
-        Some(address) => paths
-            .iter()
-            .filter(|path| crate::remote_target::matches_address(path, address))
-            .cloned()
-            .collect(),
+        None => filter_paths_for_targets(paths, &[]),
+        Some(address) => filter_paths_for_targets(paths, &[address]),
     }
+}
+
+/// 多遥控器（2026-12-24）：按**全部已连接遥控器地址**收窄候选。
+///
+/// - `targets` 为空（还没有任何目标地址）⇒ 原样返回，与旧行为一致；
+/// - 非空 ⇒ 只留属于任一目标地址的候选；**一个都不匹配时返回空**，由调用方按
+///   「设备不在位」处理（转等待、等接口恢复）——绝不退回未过滤集合。
+pub fn filter_paths_for_targets(paths: &[String], targets: &[u64]) -> Vec<String> {
+    if targets.is_empty() {
+        return paths.to_vec();
+    }
+    paths
+        .iter()
+        .filter(|path| {
+            targets
+                .iter()
+                .any(|address| crate::remote_target::matches_address(path, *address))
+        })
+        .cloned()
+        .collect()
 }
 
 /// 在多个候选中选出唯一绑定，且**优先保持既有绑定**（2026-09-18）。
@@ -1025,6 +1173,71 @@ mod tests {
         assert!(!report_path_accepted(bound, None, other));
     }
 
+    /// 多遥控器（2026-12-24）：两支遥控器都在用时，任一支的报文都接受；
+    /// 不在集合里的第三支仍不算；集合为空时退回"只认绑定路径"。
+    #[test]
+    fn report_path_accepted_for_targets_accepts_every_connected_remote() {
+        let first = 0xc05d_39c2_d9db_u64;
+        let second = 0xe855_40b1_b76b_u64;
+        let first_path = "\\\\?\\hid#{00001812-0000-1000-8000-00805f9b34fb}_dev_vid&012717_pid&32b8_rev&00a4_c05d39c2d9db#a&29fe826e&2&0000#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}";
+        let second_path = "\\\\?\\hid#{00001812-0000-1000-8000-00805f9b34fb}_dev_vid&012717_pid&32b8_rev&00a4_e85540b1b76b#a&842e54&0&0000#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}";
+        let third_path = "\\\\?\\hid#{00001812-0000-1000-8000-00805f9b34fb}_dev_vid&012717_pid&32b8_rev&00a4_001122334455#a&1&0&0000#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}";
+
+        assert!(report_path_accepted_for_targets(
+            first_path,
+            &[first, second],
+            first_path
+        ));
+        assert!(report_path_accepted_for_targets(
+            first_path,
+            &[first, second],
+            second_path
+        ));
+        assert!(!report_path_accepted_for_targets(
+            first_path,
+            &[first, second],
+            third_path
+        ));
+        // 集合为空：退回旧行为（只认绑定路径）。
+        assert!(report_path_accepted_for_targets(
+            first_path,
+            &[],
+            first_path
+        ));
+        assert!(!report_path_accepted_for_targets(
+            first_path,
+            &[],
+            second_path
+        ));
+
+        // 候选过滤按集合收窄：两支都保留，第三支被过滤掉。
+        let paths = vec![
+            first_path.to_owned(),
+            second_path.to_owned(),
+            third_path.to_owned(),
+        ];
+        assert_eq!(
+            filter_paths_for_targets(&paths, &[first, second]),
+            vec![first_path.to_owned(), second_path.to_owned()]
+        );
+        // 集合为空：原样返回（旧行为）。
+        assert_eq!(filter_paths_for_targets(&paths, &[]), paths);
+        // 一个都不匹配：返回空（绝不退回未过滤集合）。
+        assert!(filter_paths_for_targets(&paths, &[0x9999_9999_9999]).is_empty());
+
+        // 离线设备不在已连接集合里，唤醒仍必须从路径解析出它自己的地址。
+        assert_eq!(remote_address_from_path(first_path), Some(0xc05d_39c2_d9db));
+        assert_eq!(
+            remote_address_from_path(&second_path.to_uppercase()),
+            Some(0xe855_40b1_b76b)
+        );
+        assert_eq!(remote_address_from_path(third_path), Some(0x0011_2233_4455));
+        assert_eq!(
+            remote_address_from_path(r"\\?\HID#VID_2717&PID_32B8&REV_00A4#instance"),
+            None
+        );
+    }
+
     #[test]
     fn report_flow_gap_logs_first_and_long_gaps_only() {
         let now = Instant::now();
@@ -1258,6 +1471,7 @@ mod tests {
         assert!(releases.iter().all(|edge| !edge.is_pressed));
         assert!(merger.release_all().is_empty());
     }
+
     fn edge(button: RemoteButton, is_pressed: bool) -> Vec<ButtonEdge> {
         vec![ButtonEdge { button, is_pressed }]
     }
@@ -1538,5 +1752,101 @@ mod tests {
             );
         }
         assert!(merger.active_button_set().is_empty());
+    }
+
+    /// 多遥控器：键盘报文活性按设备 token 记录，互不覆盖。
+    #[test]
+    fn keyboard_report_liveness_is_tracked_per_device() {
+        let t0 = Instant::now();
+        let mut snapshot = RawInputSnapshot::default();
+        snapshot.record_keyboard_report(Some("c05d39c2d9db"), t0);
+        assert_eq!(snapshot.last_keyboard_report_at, Some(t0));
+        let second_at = t0 + Duration::from_secs(1);
+        snapshot.record_keyboard_report(Some("e85540b1b76b"), second_at);
+        assert_eq!(
+            snapshot
+                .last_keyboard_report_at_by_device
+                .get("c05d39c2d9db")
+                .copied(),
+            Some(t0)
+        );
+        assert_eq!(
+            snapshot
+                .last_keyboard_report_at_by_device
+                .get("e85540b1b76b")
+                .copied(),
+            Some(second_at)
+        );
+        // 无设备标识仍更新全局字段，不污染任何设备条目。
+        let third_at = t0 + Duration::from_secs(2);
+        snapshot.record_keyboard_report(None, third_at);
+        assert_eq!(snapshot.last_keyboard_report_at, Some(third_at));
+        assert_eq!(
+            snapshot
+                .last_keyboard_report_at_by_device
+                .get("c05d39c2d9db")
+                .copied(),
+            Some(t0)
+        );
+    }
+
+    #[test]
+    fn recent_remote_edges_match_one_to_one_by_button_and_edge() {
+        let now = Instant::now();
+        let device_a = "c05d39c2d9db";
+        let device_b = "e85540b1b76b";
+        note_recent_remote_edge(device_a, RemoteButton::Home, true, now);
+        note_recent_remote_edge(device_b, RemoteButton::Home, true, now);
+        assert_eq!(
+            take_recent_remote_edge(RemoteButton::Home, true, Duration::from_millis(800)),
+            Some(device_a.to_owned())
+        );
+        assert_eq!(
+            take_recent_remote_edge(RemoteButton::Home, true, Duration::from_millis(800)),
+            Some(device_b.to_owned())
+        );
+        assert_eq!(
+            take_recent_remote_edge(RemoteButton::Home, true, Duration::from_millis(800)),
+            None,
+            "一压一取：令牌不会重复发给多条 ETW 边沿"
+        );
+
+        // 已绑定设备只消费自己那条；别的设备令牌继续留给未绑定连接。
+        note_recent_remote_edge(device_a, RemoteButton::Back, true, now);
+        note_recent_remote_edge(device_b, RemoteButton::Back, true, now);
+        assert!(consume_recent_remote_edge_for(
+            device_a,
+            RemoteButton::Back,
+            true,
+            Duration::from_millis(800)
+        ));
+        assert_eq!(
+            take_recent_remote_edge(RemoteButton::Back, true, Duration::from_millis(800)),
+            Some(device_b.to_owned())
+        );
+
+        // 超出窗口的旧边沿不再匹配，并在下一次操作时被清理。
+        let stale = Instant::now() - Duration::from_secs(3);
+        note_recent_remote_edge(device_a, RemoteButton::Up, true, stale);
+        assert_eq!(
+            take_recent_remote_edge(RemoteButton::Up, true, Duration::from_millis(800)),
+            None
+        );
+    }
+
+    #[test]
+    fn recent_remote_edge_note_collapses_repeated_down_for_same_device() {
+        let now = Instant::now();
+        let device = "c05d39c2d9db";
+        note_recent_remote_edge(device, RemoteButton::Up, true, now);
+        note_recent_remote_edge(device, RemoteButton::Up, true, now + Duration::from_secs(1));
+        assert_eq!(
+            take_recent_remote_edge(RemoteButton::Up, true, Duration::from_millis(800)),
+            Some(device.to_owned())
+        );
+        assert_eq!(
+            take_recent_remote_edge(RemoteButton::Up, true, Duration::from_millis(800)),
+            None
+        );
     }
 }

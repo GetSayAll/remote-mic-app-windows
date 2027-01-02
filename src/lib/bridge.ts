@@ -859,6 +859,14 @@ export interface PairedRemote {
   token?: string;
 }
 
+/** 多遥控器（2026-12-24）：每设备连接快照（`get_remote_devices_snapshot` 契约）。 */
+export interface RemoteDeviceSnapshot {
+  deviceId: string;
+  token: string;
+  active: boolean;
+  connection: ConnectionSnapshot;
+}
+
 /** 应用内更新（Rust updater command 契约，camelCase 对齐 src-tauri/src/updater.rs）。 */
 export interface AppUpdateInfo {
   currentVersion: string;
@@ -1085,9 +1093,12 @@ export async function getEffectiveButtonMappings(): Promise<ButtonMappings> {
 
 let phoneRemoteTitleTimer: number | undefined;
 let lastPhoneRemoteTitlesSignature = "";
+const phoneRemoteTitleChannels = new Set<"ios" | "web">();
 
-function startPhoneRemoteTitleSync(): void {
-  if (!isTauriRuntime() || phoneRemoteTitleTimer !== undefined) return;
+function startPhoneRemoteTitleSync(channel: "ios" | "web"): void {
+  if (!isTauriRuntime()) return;
+  phoneRemoteTitleChannels.add(channel);
+  if (phoneRemoteTitleTimer !== undefined) return;
   lastPhoneRemoteTitlesSignature = "";
   void syncPhoneRemoteButtonTitles().catch((error) => {
     console.error("[phone-remote] button titles", error);
@@ -1099,7 +1110,9 @@ function startPhoneRemoteTitleSync(): void {
   }, 1200);
 }
 
-function stopPhoneRemoteTitleSync(): void {
+function stopPhoneRemoteTitleSync(channel: "ios" | "web"): void {
+  phoneRemoteTitleChannels.delete(channel);
+  if (phoneRemoteTitleChannels.size > 0) return;
   if (phoneRemoteTitleTimer !== undefined) {
     window.clearInterval(phoneRemoteTitleTimer);
     phoneRemoteTitleTimer = undefined;
@@ -1120,10 +1133,13 @@ export async function startPhoneRemoteIos(): Promise<PhoneRemoteSnapshot> {
   } catch (error) {
     console.error("[phone-remote] button titles", error);
   }
-  return invoke<PhoneRemoteSnapshot>("start_phone_remote_ios");
+  const snapshot = await invoke<PhoneRemoteSnapshot>("start_phone_remote_ios");
+  startPhoneRemoteTitleSync("ios");
+  return snapshot;
 }
 
 export async function stopPhoneRemoteIos(): Promise<PhoneRemoteSnapshot> {
+  stopPhoneRemoteTitleSync("ios");
   if (!isTauriRuntime()) {
     const snapshot = browserPhoneRemoteSnapshot();
     snapshot.ios = {
@@ -1198,12 +1214,12 @@ export async function startPhoneRemoteWeb(
   const snapshot = await invoke<PhoneRemoteSnapshot>("start_phone_remote_web", {
     source,
   });
-  startPhoneRemoteTitleSync();
+  startPhoneRemoteTitleSync("web");
   return snapshot;
 }
 
 export async function stopPhoneRemoteWeb(): Promise<PhoneRemoteSnapshot> {
-  stopPhoneRemoteTitleSync();
+  stopPhoneRemoteTitleSync("web");
   if (!isTauriRuntime()) {
     const snapshot = browserPhoneRemoteSnapshot();
     snapshot.web = {
@@ -1587,7 +1603,13 @@ export async function connectRemote(deviceId: string): Promise<ConnectionSnapsho
   if (!isTauriRuntime()) {
     throw new Error("当前是浏览器预览，无法连接遥控器");
   }
-  return invoke<ConnectionSnapshot>("connect_remote", { deviceId });
+  const snapshot = await invoke<ConnectionSnapshot>("connect_remote", { deviceId });
+  try {
+    await syncPhoneRemoteButtonTitles();
+  } catch (error) {
+    console.error("[phone-remote] button titles", error);
+  }
+  return snapshot;
 }
 
 export async function disconnectRemote(): Promise<ConnectionSnapshot> {
@@ -1595,6 +1617,43 @@ export async function disconnectRemote(): Promise<ConnectionSnapshot> {
     throw new Error("当前是浏览器预览，无法断开遥控器");
   }
   return invoke<ConnectionSnapshot>("disconnect_remote");
+}
+
+/** 多遥控器（2026-12-24）：所有已记住/已连接设备的快照。 */
+export async function getRemoteDevicesSnapshot(): Promise<RemoteDeviceSnapshot[]> {
+  if (!isTauriRuntime()) {
+    return [
+      {
+        deviceId: "browser-remote",
+        token: "browser",
+        active: true,
+        connection: browserSnapshot.platform.connection,
+      },
+    ];
+  }
+  return invoke<RemoteDeviceSnapshot[]>("get_remote_devices_snapshot");
+}
+
+/** 多遥控器：断开指定设备（其他设备不受影响）。 */
+export async function disconnectRemoteDevice(deviceId: string): Promise<ConnectionSnapshot> {
+  if (!isTauriRuntime()) {
+    return browserSnapshot.platform.connection;
+  }
+  return invoke<ConnectionSnapshot>("disconnect_remote_device", { deviceId });
+}
+
+/** 多遥控器：手动切换当前活动设备（连接页点卡片 / 按键页切换条）。 */
+export async function setActiveRemoteDevice(deviceId: string): Promise<ConnectionSnapshot> {
+  if (!isTauriRuntime()) {
+    return browserSnapshot.platform.connection;
+  }
+  const snapshot = await invoke<ConnectionSnapshot>("set_active_remote_device", { deviceId });
+  try {
+    await syncPhoneRemoteButtonTitles();
+  } catch (error) {
+    console.error("[phone-remote] button titles", error);
+  }
+  return snapshot;
 }
 
 export async function listAudioEndpoints(): Promise<AudioEndpoint[]> {
@@ -2222,7 +2281,13 @@ export async function resetButtonMappings(): Promise<ButtonMappings> {
   if (!isTauriRuntime()) {
     return { enabled: true, actions: {} };
   }
-  return invoke<ButtonMappings>("reset_button_mappings");
+  const saved = await invoke<ButtonMappings>("reset_button_mappings");
+  try {
+    await syncPhoneRemoteButtonTitles();
+  } catch (error) {
+    console.error("[phone-remote] button titles", error);
+  }
+  return saved;
 }
 
 /** 返回 false 表示用户在系统文件选择器中取消。 */
@@ -2579,20 +2644,28 @@ export type VoiceInputTool = "vokie" | "typeless" | "other";
 /** Chromecast 语音键的触发方式：点按开关（默认）或按住说话。 */
 export type ChromecastVoiceMode = "toggle" | "hold";
 
-export async function getChromecastVoiceMode(): Promise<ChromecastVoiceMode> {
+export async function getChromecastVoiceMode(
+  deviceToken?: string | null,
+): Promise<ChromecastVoiceMode> {
   if (!isTauriRuntime()) {
     return "toggle";
   }
-  return invoke<ChromecastVoiceMode>("get_chromecast_voice_mode");
+  return invoke<ChromecastVoiceMode>("get_chromecast_voice_mode", {
+    deviceToken: deviceToken ?? null,
+  });
 }
 
 export async function setChromecastVoiceMode(
   mode: ChromecastVoiceMode,
+  deviceToken?: string | null,
 ): Promise<ChromecastVoiceMode> {
   if (!isTauriRuntime()) {
     return mode;
   }
-  const saved = await invoke<ChromecastVoiceMode>("set_chromecast_voice_mode", { mode });
+  const saved = await invoke<ChromecastVoiceMode>("set_chromecast_voice_mode", {
+    mode,
+    deviceToken: deviceToken ?? null,
+  });
   return saved ?? mode;
 }
 

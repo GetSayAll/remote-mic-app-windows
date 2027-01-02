@@ -24,6 +24,9 @@ const RENDER_CHANNELS: usize = 2;
 const RENDER_CHANNEL_MASK: u32 = 0x3;
 const PREBUFFER_SAMPLES: usize = 480;
 const MAX_QUEUE_SAMPLES: usize = SOURCE_SAMPLE_RATE * 2;
+/// 停流排空前追加 160ms 静音（对齐 Remote Buddy held-dictation 的 160ms 尾静音）：
+/// 输入法在按住键抬起前收到完整尾音和短暂静音，减少“说完立刻松手”时截尾或改走剪贴板。
+const VOICE_STOP_TRAILING_SILENCE_SAMPLES: usize = SOURCE_SAMPLE_RATE * 160 / 1000;
 const MESSAGE_QUEUE_CAPACITY: usize = 256;
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -525,6 +528,11 @@ fn worker_loop(receiver: Receiver<AudioMessage>, state: Arc<Mutex<AudioSnapshot>
                         continue;
                     }
                     lock(&state).phase = AudioPhase::Draining;
+                    let trailing = VOICE_STOP_TRAILING_SILENCE_SAMPLES
+                        .min(MAX_QUEUE_SAMPLES.saturating_sub(queue.len()));
+                    if trailing > 0 {
+                        queue.extend(std::iter::repeat(0).take(trailing));
+                    }
                     pending_drain = Some((generation, reply));
                 }
                 AudioMessage::Interrupt { reply } => {

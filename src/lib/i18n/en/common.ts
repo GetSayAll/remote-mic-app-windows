@@ -34,8 +34,8 @@ export default {
   "无法读取运行状态，请稍后重试。": "Couldn't read the app status. Please try again later.",
   "发现新版本 {version}": "Update available: {version}",
   // 更新完成提示（对齐 Mac update.completed.*）
-  "无线麦已更新": "SayAll Updated",
-  "已成功更新到版本 {version}。": "Successfully updated to version {version}.",
+  "无线麦 SayAll 已更新": "SayAll Updated",
+  "已成功更新到版本 {version}": "Successfully updated to version {version}.",
   // 覆盖升级/应用内升级后的按键待重启全局横幅（2026-12-10）。
   "如果还要用语音输入，请先安装 VB-CABLE，装好后重启一次电脑；语音和遥控器按键都会准备好，只需要重启这一次。重启前普通按键仍可正常使用。（用开始菜单里的「重启」，不要选「关机」）":
     "If you also use voice input, install VB-CABLE first, then restart the computer once. Voice and the remote buttons will both be ready after that single restart. Regular buttons still work before the restart. (Use Restart in the Start menu; do not choose Shut down.)",

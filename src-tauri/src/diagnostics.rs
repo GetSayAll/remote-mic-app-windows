@@ -244,6 +244,7 @@ mod tests {
                 last_error: Some("\\\\?\\HID#private-device-path".to_owned()),
                 stale_remote_event_count: 0,
                 last_keyboard_report_at: None,
+                last_keyboard_report_at_by_device: Default::default(),
             },
             button_mapping: sayall_windows::button_mapping::ButtonMappingSnapshot {
                 enabled: true,

@@ -22,6 +22,51 @@ export function shouldShowVoiceAudioDegraded(health: VoiceAudioHealth): boolean 
   return health === "degraded";
 }
 
+export type VoiceInputNotice = "audio_degraded" | "tool_not_running" | "none";
+
+export interface VoiceInputNoticeInput {
+  health: VoiceAudioHealth;
+  audioDismissed: boolean;
+  /** 当前选中的内置工具；null 表示「其他工具」。 */
+  selectedAppTool: "vokie" | "typeless" | null;
+  toolInstalled: boolean | null;
+  toolRunning: boolean | null;
+}
+
+/**
+ * 语音输入页顶部提示优先级：
+ * 1. 选中的 Vokie / Typeless 已安装但没运行 → 先提示工具没运行，不能把无文字归咎于音频；
+ * 2. 未安装或运行状态未知 → 不提示音频问题（未安装由工具状态卡负责，未知先不误导）；
+ * 3. 其余情况才按音频降级提示（已忽略则不提示）。
+ */
+export function resolveVoiceInputNotice(input: VoiceInputNoticeInput): VoiceInputNotice {
+  if (input.selectedAppTool !== null) {
+    if (input.toolInstalled === false) {
+      return "none";
+    }
+    if (input.toolRunning === false) {
+      return "tool_not_running";
+    }
+    if (input.toolRunning !== true) {
+      return "none";
+    }
+  }
+  if (!input.audioDismissed && shouldShowVoiceAudioDegraded(input.health)) {
+    return "audio_degraded";
+  }
+  return "none";
+}
+
+/** 选中的内置工具刚刚从「未运行」变为「运行中」：上一轮音频结果已过期，先忽略到下一轮。 */
+export function toolJustStartedRunning(
+  previousTool: "vokie" | "typeless" | null,
+  previousRunning: boolean | null,
+  tool: "vokie" | "typeless" | null,
+  running: boolean | null,
+): boolean {
+  return previousTool !== null && previousTool === tool && previousRunning === false && running === true;
+}
+
 /**
  * 一句用户语言：不出现样本率、MTU、BLE 调度等内部词。
  * 连接页与向导第⑥步共用，保证同一事实同一说法。

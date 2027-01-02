@@ -56,6 +56,7 @@ pub mod focus_service;
 pub mod focus_windows;
 /// "前台窗口是不是我们自己"——诊断心跳的门（只比较进程号，不记录窗口身份）。
 pub mod foreground;
+pub mod foreground_relay;
 #[cfg(windows)]
 pub mod graceful_exit;
 /// 输入法是否响应 SendInput 语音快捷键的录音会话探测（未响应时回退虚拟 HID）。
@@ -242,6 +243,30 @@ pub struct PairedRemote {
     pub token: String,
 }
 
+/// 多遥控器（2026-12-31）：Windows 当前已配对蓝牙 LE 设备的身份摘要。
+/// 仅用于启动时回填离线卡片的型号/系统名与清理已删除配对的旧记录。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairedBluetoothDevice {
+    pub model: RemoteModel,
+    pub name: String,
+}
+
+/// 多遥控器（2026-12-31）：枚举 Windows 当前已配对的蓝牙 LE 设备
+/// （key = `device_token(id)`，与记住列表/快照同一口径）。返回 `None` 表示
+/// 无法可靠判断（蓝牙未开启、适配器不可用或 WinRT 查询失败）——调用方不得
+/// 据此清理记住的遥控器，避免把"蓝牙暂时关闭"误判成"用户删除了所有配对"。
+pub fn paired_bluetooth_devices(
+) -> Option<std::collections::BTreeMap<String, PairedBluetoothDevice>> {
+    #[cfg(windows)]
+    {
+        ble::paired_bluetooth_devices()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// 设备身份的**稳定短令牌**：FNV-1a 64 取低 32 位、8 位十六进制。
 ///
 /// 用途只有一个——让界面把"扫描列表里的这一行"与"运行时当前连着的设备"对齐
@@ -249,6 +274,70 @@ pub struct PairedRemote {
 /// 它不是安全边界、也不进日志：与 `LOGGING.md` 的脱敏口径一致（只做不可逆的短标识）。
 /// 归一化大小写与首尾空白——注册表实例 id 是大写、Raw Input 路径是小写，同一台设备
 /// 在不同来源里的写法必须得到同一个令牌。
+/// 多遥控器（2026-12-24）：设备 id → BLE 地址 token（12 位十六进制小写）。
+/// 用于按设备存取按键映射（与按键引擎的设备通道键一致）；解析不出返回 None。
+pub fn remote_address_token(device_id: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        crate::bluetooth_address_from_device_id(device_id).map(crate::remote_target::address_token)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = device_id;
+        None
+    }
+}
+
+/// 按设备 id 查询已知型号（连接早期登记，断开后仍保留在进程内型号表）。
+/// 多遥控器：保存映射时用于判断是否需要同步旧版全局 legacy 映射文件。
+pub fn remote_model_for_device_id(device_id: &str) -> Option<RemoteModel> {
+    #[cfg(windows)]
+    {
+        let address = crate::bluetooth_address_from_device_id(device_id)?;
+        crate::ble::remote_model_for_address(address)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = device_id;
+        None
+    }
+}
+
+/// 启动恢复前回填上次记住的型号/系统名：离线卡片（尤其 Chromecast）与排序
+/// 不必等重新连上才恢复正确身份。
+pub fn seed_remote_identity(device_id: &str, model: Option<RemoteModel>, name: Option<&str>) {
+    #[cfg(windows)]
+    {
+        let Some(address) = crate::bluetooth_address_from_device_id(device_id) else {
+            return;
+        };
+        if let Some(model) = model.filter(|model| *model != RemoteModel::Unknown) {
+            crate::ble::note_remote_model(address, model);
+        }
+        if let Some(name) = name {
+            crate::ble::note_remote_name(address, name);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (device_id, model, name);
+    }
+}
+
+/// 按设备 id 查询最近读到的蓝牙名（连接早期登记，离线/重启恢复时回填）。
+pub fn remote_name_for_device_id(device_id: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let address = crate::bluetooth_address_from_device_id(device_id)?;
+        crate::ble::remote_name_for_address(address)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = device_id;
+        None
+    }
+}
+
 pub fn device_token(raw: &str) -> String {
     let normalized = raw.trim().to_ascii_lowercase();
     // 2026-10-13 现场加固：能解析出蓝牙地址就以**地址**为基准。Windows 对同一支遥控器
@@ -449,6 +538,18 @@ pub struct ConnectionSnapshot {
     /// 或非该错误的失败都会清零。
     #[serde(default)]
     pub gatt_access_denied: bool,
+}
+
+/// 多遥控器（2026-12-24）：界面多设备卡片用的每设备快照。
+/// `token` 与 `PairedRemote.token` / `ConnectionSnapshot.remote_token` 同一套
+/// `device_token`；`active` = 当前活动设备（最近连接/按键/语音操作的那支）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteDeviceSnapshot {
+    pub device_id: String,
+    pub token: String,
+    pub active: bool,
+    pub connection: ConnectionSnapshot,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -669,6 +770,7 @@ pub struct WindowsPlatform {
     voice_hold_hotkey: Arc<Mutex<Option<send_input::KeyChord>>>,
     voice_input_tool: Arc<Mutex<Option<VoiceInputTool>>>,
     chromecast_voice_mode: Arc<Mutex<ChromecastVoiceMode>>,
+    chromecast_voice_modes: Arc<Mutex<std::collections::BTreeMap<String, ChromecastVoiceMode>>>,
     /// 语音增益（dB，0–24）：BLE 工作线程每批音频前读取，改动下一批即生效
     /// （对齐 Mac 逐帧读 `settings.gainDB` 的语义）。持久化由设置层负责。
     gain_db: Arc<Mutex<f32>>,
@@ -795,6 +897,7 @@ impl Default for WindowsPlatform {
         let voice_hold_hotkey = Arc::new(Mutex::new(None));
         let voice_input_tool = Arc::new(Mutex::new(None));
         let chromecast_voice_mode = Arc::new(Mutex::new(ChromecastVoiceMode::default()));
+        let chromecast_voice_modes = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
         let gain_db = Arc::new(Mutex::new(0.0));
         #[cfg(windows)]
         let raw_input_snapshot = Arc::new(Mutex::new(RawInputSnapshot::default()));
@@ -866,6 +969,7 @@ impl Default for WindowsPlatform {
                 Arc::clone(&voice_hold_hotkey),
                 Arc::clone(&voice_input_tool),
                 Arc::clone(&chromecast_voice_mode),
+                Arc::clone(&chromecast_voice_modes),
                 Arc::clone(&gain_db),
                 Arc::clone(&transcript_capture),
                 virtual_hid,
@@ -907,8 +1011,7 @@ impl Default for WindowsPlatform {
                 let spawned = std::thread::Builder::new()
                     .name("etw-attach-rebind".to_owned())
                     .spawn(move || {
-                        let state = runtime.state_handle();
-                        etw_rebind_watchdog(&runtime, &state, &bound, &intent);
+                        etw_rebind_watchdog(&runtime, &bound, &intent);
                     });
                 if spawned.is_err() {
                     attach_watchdog_started.store(false, Ordering::Relaxed);
@@ -917,6 +1020,13 @@ impl Default for WindowsPlatform {
             // D2 改绑保持许可：只有 ETW 管线真正接管派发（owner=etw）时才为真；
             // 意图管道只在为真时上报遥控器地址（否则空目标让采集器恢复原生键盘）。
             let d2_rebind_allowed = Arc::new(AtomicBool::new(false));
+            // Chromecast ETW 按键活动唤醒：A3 FW 26.0 按键只走 ETW，没有 Raw
+            // Input/HID arrival，恢复预算耗尽后靠这个回调唤醒 GATT 链路。
+            let cast_wake_runtime = Arc::clone(&runtime);
+            let etw_on_cast_activity: Arc<dyn Fn(Option<u64>) + Send + Sync> =
+                Arc::new(move |address| {
+                    cast_wake_runtime.wake_cast_activity_for(address);
+                });
             let etw_pipeline = Arc::new(rc003_etw_pipeline::PipelineDeps {
                 // 2026-12-05：三键意图（默认开启）。
                 intent: Arc::clone(&three_key_capture_enabled),
@@ -927,6 +1037,7 @@ impl Default for WindowsPlatform {
                 on_attach: Some(etw_on_attach),
                 key_report_seen: Arc::clone(&bthport_key_report_seen),
                 d2_rebind_allowed: Arc::clone(&d2_rebind_allowed),
+                on_cast_activity: Some(etw_on_cast_activity),
             });
             rc003_etw_pipeline::spawn_from_env(&etw_pipeline);
             // 生产意图通道：本进程持有按 PID 命名的意图管道，采集器校验属主
@@ -944,21 +1055,22 @@ impl Default for WindowsPlatform {
             }
             // 遥控器 HID 活动通知接线（断连时遥控器醒来按键 → 立即重连）。
             let wake_runtime = Arc::clone(&runtime);
-            key_suppressor::set_remote_hid_activity_notify(Box::new(move || {
-                wake_runtime.wake_reconnect();
+            key_suppressor::set_remote_hid_activity_notify(Box::new(move |address| {
+                wake_runtime.wake_reconnect_for(address);
             }));
             // 遥控器 HID 接口重新出现接线（PnP `GIDC_ARRIVAL` → 立即重连）。
             // 与上面按键触发同源同理，但更早：设备一上线就重试，不必等
             // 用户先按一下，也不必等退避到期。
             let arrived_runtime = Arc::clone(&runtime);
-            raw_input_windows::set_device_arrived_notify(Box::new(move || {
-                arrived_runtime.notify_remote_device_arrived();
+            raw_input_windows::set_device_arrived_notify(Box::new(move |address| {
+                arrived_runtime.notify_remote_device_arrived_for(address);
             }));
             Self {
                 usage,
                 voice_hold_hotkey,
                 voice_input_tool,
                 chromecast_voice_mode,
+                chromecast_voice_modes,
                 gain_db,
                 button_mapping,
                 macro_runtime,
@@ -1004,6 +1116,7 @@ impl Default for WindowsPlatform {
                 voice_hold_hotkey,
                 voice_input_tool,
                 chromecast_voice_mode,
+                chromecast_voice_modes,
                 gain_db,
                 button_mapping,
                 macro_runtime,
@@ -1192,6 +1305,21 @@ impl WindowsPlatform {
 
     pub fn set_chromecast_voice_mode(&self, mode: ChromecastVoiceMode) {
         *lock(&self.chromecast_voice_mode) = mode;
+    }
+
+    pub fn set_chromecast_voice_mode_for(&self, device_token: &str, mode: ChromecastVoiceMode) {
+        let token = device_token.trim().to_ascii_lowercase();
+        if token.is_empty() {
+            return;
+        }
+        lock(&self.chromecast_voice_modes).insert(token, mode);
+    }
+
+    pub fn set_chromecast_voice_modes(
+        &self,
+        modes: std::collections::BTreeMap<String, ChromecastVoiceMode>,
+    ) {
+        *lock(&self.chromecast_voice_modes) = modes;
     }
 
     pub fn chromecast_voice_mode(&self) -> ChromecastVoiceMode {
@@ -1453,7 +1581,89 @@ impl WindowsPlatform {
     }
 
     pub fn button_mappings(&self) -> send_input::ButtonMappings {
+        // 多遥控器（2026-12-24）：当前活动设备有独立映射时返回它（按键页展示
+        // 与编辑的就是当前设备的映射）；否则回落全局默认映射。
+        #[cfg(windows)]
+        {
+            if let Some(token) = self.active_remote_token() {
+                if let Some(mappings) = self.button_mapping.device_mapping(&token) {
+                    return mappings;
+                }
+            }
+        }
         self.button_mapping.mappings()
+    }
+
+    /// 多遥控器：当前活动设备（hub）的 BLE 地址 token。
+    #[cfg(windows)]
+    fn active_remote_token(&self) -> Option<String> {
+        self.runtime
+            .device_snapshots()
+            .into_iter()
+            .find(|device| device.active && !device.device_id.is_empty())
+            .and_then(|device| remote_address_token(&device.device_id))
+    }
+
+    /// 多遥控器（2026-12-24）：全量下发按设备的按键映射（按键引擎热更新）。
+    pub fn set_device_mappings(
+        &self,
+        mappings: std::collections::BTreeMap<String, send_input::ButtonMappings>,
+    ) {
+        #[cfg(windows)]
+        {
+            self.button_mapping.set_device_mappings(mappings);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = mappings;
+        }
+    }
+
+    /// 多遥控器（2026-12-24）：手动切换当前活动设备（并同步 Raw Input/ETW 的活动地址）。
+    pub fn set_active_remote_device(
+        &self,
+        device_id: String,
+    ) -> Result<ConnectionSnapshot, PlatformError> {
+        #[cfg(windows)]
+        {
+            let snapshot = self.runtime.set_active_device(device_id.clone())?;
+            if let Some(address) = crate::bluetooth_address_from_device_id(&device_id) {
+                let token = crate::remote_target::address_token(address);
+                if crate::remote_target::is_connected_token(&token) {
+                    crate::remote_target::set_active(Some(address));
+                } else {
+                    // 离线卡片只能切编辑/展示焦点，不得把已断开设备重新加入
+                    // 已连接集合（否则 Chromecast 断连后的残留按键会再次生效）。
+                    crate::remote_target::set_active(None);
+                }
+            }
+            Ok(snapshot)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = device_id;
+            Err(PlatformError::UnsupportedPlatform)
+        }
+    }
+
+    /// 启动恢复初始活动设备：同步 remote_target，但不算用户手动离线选择。
+    pub fn restore_active_remote_device(
+        &self,
+        device_id: String,
+    ) -> Result<ConnectionSnapshot, PlatformError> {
+        #[cfg(windows)]
+        {
+            let snapshot = self.runtime.set_active_device_initial(device_id.clone())?;
+            if let Some(address) = crate::bluetooth_address_from_device_id(&device_id) {
+                crate::remote_target::set_active(Some(address));
+            }
+            Ok(snapshot)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = device_id;
+            Err(PlatformError::UnsupportedPlatform)
+        }
     }
 
     pub fn button_mapping_snapshot(&self) -> ButtonMappingSnapshot {
@@ -1633,8 +1843,13 @@ impl WindowsPlatform {
             // 刚点连接而能力协商还没回来的那段时间里，两支遥控器同时在线就又会
             // 歧义失败（现场：`raw_input_listener` 每 10 秒失败一次，向导卡在
             // `remote.listener_not_ready`）。
+            // 多遥控器（2026-12-24）：加入已连接集合（不再覆盖其他设备），并设为
+            // 当前活动设备；其他设备保持连接。
             let address = crate::bluetooth_address_from_device_id(&device_id);
-            crate::remote_target::set(address);
+            if let Some(address) = address {
+                crate::remote_target::add_connected(address);
+                crate::remote_target::set_active(Some(address));
+            }
             self.runtime.connect(device_id)
         }
 
@@ -1648,7 +1863,7 @@ impl WindowsPlatform {
     pub fn disconnect_remote(&self) -> Result<ConnectionSnapshot, PlatformError> {
         #[cfg(windows)]
         {
-            self.runtime.disconnect()
+            self.runtime.disconnect(None)
         }
 
         #[cfg(not(windows))]
@@ -1657,13 +1872,46 @@ impl WindowsPlatform {
         }
     }
 
+    /// 多遥控器（2026-12-24）：断开指定设备（其他设备不受影响）。
+    pub fn disconnect_remote_device(
+        &self,
+        device_id: String,
+    ) -> Result<ConnectionSnapshot, PlatformError> {
+        #[cfg(windows)]
+        {
+            self.runtime.disconnect(Some(device_id))
+        }
+
+        #[cfg(not(windows))]
+        {
+            let _ = device_id;
+            Err(PlatformError::UnsupportedPlatform)
+        }
+    }
+
+    /// 多遥控器（2026-12-24）：所有已记住/已连接设备的快照（界面多设备卡片）。
+    pub fn remote_device_snapshots(&self) -> Vec<RemoteDeviceSnapshot> {
+        #[cfg(windows)]
+        {
+            self.runtime.device_snapshots()
+        }
+
+        #[cfg(not(windows))]
+        {
+            Vec::new()
+        }
+    }
+
     pub fn restore_remote(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError> {
         #[cfg(windows)]
         {
             // 启动时按已保存的选择立刻发布（同 `connect_remote` 的理由）：
             // 不等会话 Ready，Raw Input 就能在"两支同型号同时在位"时绑对那一支。
+            // 多遥控器（2026-12-24）：多台设备都要进集合（恢复按活动设备优先的顺序调用）。
             let address = crate::bluetooth_address_from_device_id(&device_id);
-            crate::remote_target::set(address);
+            if let Some(address) = address {
+                crate::remote_target::add_connected(address);
+            }
             self.runtime.restore(device_id)
         }
 
@@ -2121,7 +2369,6 @@ fn etw_soft_refresh(tag: &str) {
 #[cfg(windows)]
 fn etw_rebind_watchdog(
     runtime: &ble::BleRuntime,
-    state: &Arc<Mutex<ConnectionSnapshot>>,
     bound: &Arc<AtomicBool>,
     intent: &Arc<AtomicBool>,
 ) {
@@ -2139,19 +2386,26 @@ fn etw_rebind_watchdog(
         if bound.load(Ordering::Relaxed) {
             break;
         }
-        let snapshot = lock(state);
-        if link_reached_ready(snapshot.phase) {
-            if matches!(
-                snapshot.remote_model,
-                RemoteModel::Rc001 | RemoteModel::Chromecast
-            ) {
-                skip_attach_compensation = true;
-            } else {
+        // 多遥控器（2026-12-24）：逐设备判定「任一链路 Ready」，不用聚合快照——
+        // 聚合快照只保留最活跃的一支，RC001 活跃时会把 RC003 的 Ready 盖住。
+        // 仅 RC003 需要首轮拆链补偿：ready 设备里没有 RC003 时跳过首轮
+        // （Chromecast/RC001 普通键不依赖这里，PR629 实测 Chromecast 会被误拆链）。
+        let snapshots = runtime.device_snapshots();
+        if snapshots
+            .iter()
+            .any(|device| link_reached_ready(device.connection.phase))
+        {
+            let rc003_ready = snapshots.iter().any(|device| {
+                link_reached_ready(device.connection.phase)
+                    && device.connection.remote_model == RemoteModel::Rc003
+            });
+            if rc003_ready {
                 ready_seen = Some(Instant::now());
+            } else {
+                skip_attach_compensation = true;
             }
             break;
         }
-        drop(snapshot);
         std::thread::sleep(ETW_WATCHDOG_TICK);
     }
     if !skip_attach_compensation && !bound.load(Ordering::Relaxed) {
@@ -2192,14 +2446,14 @@ fn etw_rebind_watchdog(
             teardowns = 0;
             continue;
         }
-        let eligible = {
-            let snapshot = lock(state);
-            etw_rebind_monitor_eligible(
-                intent.load(Ordering::Relaxed),
-                snapshot.remote_model,
-                snapshot.phase,
-            )
-        };
+        let eligible = intent.load(Ordering::Relaxed)
+            && runtime.device_snapshots().iter().any(|device| {
+                etw_rebind_monitor_eligible(
+                    true,
+                    device.connection.remote_model,
+                    device.connection.phase,
+                )
+            });
         if !eligible {
             anchor = None;
             soft_started = None;
@@ -2301,6 +2555,25 @@ mod tests {
         assert_eq!(
             device_token(" ci-simulation-rc001 "),
             device_token("CI-SIMULATION-RC001")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn seeded_remote_identity_is_visible_by_device_id() {
+        let device_id = "BluetoothLE#BluetoothLE00:00:00:00:00:00-12:34:56:78:9A:BC";
+        seed_remote_identity(
+            device_id,
+            Some(RemoteModel::Chromecast),
+            Some("Living Room Cast"),
+        );
+        assert_eq!(
+            remote_model_for_device_id(device_id),
+            Some(RemoteModel::Chromecast)
+        );
+        assert_eq!(
+            remote_name_for_device_id(device_id).as_deref(),
+            Some("Living Room Cast")
         );
     }
 

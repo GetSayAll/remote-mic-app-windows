@@ -22,7 +22,7 @@ pub use macros::{
     DEFAULT_MACRO_REPEAT_COUNT, MACRO_LIBRARY_FORMAT_VERSION, MACRO_SCHEMA_VERSION,
     MAX_LIBRARY_BYTES, MAX_MACRO_REPEAT_COUNT,
 };
-pub use pcm::{normalize_gain_db, process_pcm};
+pub use pcm::{normalize_gain_db, process_pcm, HighPassFilter};
 pub use pipeline::{AtvvVoicePipeline, PipelineError, PipelineOutput};
 pub use portable_macros::{
     export_portable_library, import_portable_library, PortableError, PORTABLE_MAX_BYTES,

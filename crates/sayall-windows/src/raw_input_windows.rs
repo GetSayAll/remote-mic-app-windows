@@ -1,11 +1,14 @@
 use crate::button_mapping::EngineMessage;
+use crate::chromecast::CastKeyTracker;
 use crate::key_gate;
 use crate::raw_input::{
-    decode_report_usages, normalize_device_path, parse_raw_hid_body, select_single_device_path,
-    DevicePathError, RawInputPhase, RawInputSnapshot, RawKeyboardEvent,
+    button_for_usage, decode_report_usages, normalize_device_path, parse_raw_hid_body,
+    remote_address_from_path, DevicePathError, InputSource, RawInputPhase, RawInputSnapshot,
+    RawKeyboardEvent, RemoteButton,
 };
 use crate::PlatformError;
 use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
@@ -270,10 +273,132 @@ struct ListenerContext {
     /// 还没收到过报告；间隔 ≥ `REPORT_FLOW_LOG_GAP` 时落一行。
     last_report_at: Option<Instant>,
     last_scan: Option<RawInputScanSignature>,
+    /// 多 Chromecast：按设备 token 独立维护 HID 报告边沿解码状态。
+    cast_keys: BTreeMap<String, CastKeyTracker>,
+    /// 多小米（RC003）：按设备记录最近一次键盘按下时刻，过滤自动重复沿。
+    xiaomi_keyboard_down: BTreeMap<String, BTreeMap<RemoteButton, Instant>>,
+    /// 多小米：按设备记录上一份 HID usage 集合，用于计算按下/松开沿。
+    xiaomi_hid_usages: BTreeMap<String, BTreeSet<u16>>,
+    /// 暂停恢复辅助：记录每台设备最近一次按下的键盘键与时刻，过滤自动重复沿。
+    wake_keys_down: BTreeMap<String, BTreeMap<u32, Instant>>,
+    /// 暂停恢复辅助：每台设备最近一次按键唤醒时刻（防止连按/重复报告灌队列）。
+    last_activity_wake: BTreeMap<String, Instant>,
+    /// 暂停恢复辅助：按设备记录上一份 HID usage 集合，只在新按下沿唤醒。
+    wake_hid_usages: BTreeMap<String, BTreeSet<u16>>,
+}
+
+const REMOTE_ACTIVITY_WAKE_COOLDOWN: Duration = Duration::from_secs(1);
+
+fn notify_remote_activity_wake(
+    context: &mut ListenerContext,
+    wake_address: Option<u64>,
+    wake_key: &str,
+    now: Instant,
+) {
+    if context
+        .last_activity_wake
+        .get(wake_key)
+        .is_some_and(|last| now.saturating_duration_since(*last) < REMOTE_ACTIVITY_WAKE_COOLDOWN)
+    {
+        return;
+    }
+    context.last_activity_wake.insert(wake_key.to_owned(), now);
+    crate::key_suppressor::notify_remote_hid_activity_for(wake_address);
+}
+
+fn track_remote_wake_key(
+    context: &mut ListenerContext,
+    wake_address: Option<u64>,
+    wake_key: &str,
+    key_id: u32,
+    pressed: bool,
+    now: Instant,
+) {
+    if pressed {
+        let new_down = {
+            let keys = context
+                .wake_keys_down
+                .entry(wake_key.to_owned())
+                .or_default();
+            let new_down = keys.get(&key_id).map_or(true, |last| {
+                now.saturating_duration_since(*last) >= REMOTE_ACTIVITY_WAKE_COOLDOWN
+            });
+            keys.insert(key_id, now);
+            new_down
+        };
+        if new_down {
+            notify_remote_activity_wake(context, wake_address, wake_key, now);
+        }
+    } else {
+        let now_empty = context
+            .wake_keys_down
+            .get_mut(wake_key)
+            .is_some_and(|keys| {
+                keys.remove(&key_id);
+                keys.is_empty()
+            });
+        if now_empty {
+            context.wake_keys_down.remove(wake_key);
+        }
+    }
+}
+
+fn track_remote_hid_wake(
+    context: &mut ListenerContext,
+    wake_address: Option<u64>,
+    wake_key: &str,
+    report: &[u8],
+    native_vk: Option<u32>,
+    now: Instant,
+) {
+    if wake_address.is_none() {
+        return;
+    }
+    let wake_on_report = if native_vk.is_some() {
+        true
+    } else {
+        decode_report_usages(report).ok().is_some_and(|usages| {
+            let previous = context
+                .wake_hid_usages
+                .insert(wake_key.to_owned(), usages.clone())
+                .unwrap_or_default();
+            usages
+                .iter()
+                .any(|usage| button_for_usage(*usage).is_some() && !previous.contains(usage))
+        })
+    };
+    if wake_on_report {
+        notify_remote_activity_wake(context, wake_address, wake_key, now);
+    }
 }
 
 fn voice_f5_wake_edge(was_pressed: bool, is_pressed: bool) -> bool {
     is_pressed && !was_pressed
+}
+
+/// 从过滤后的遥控器候选里选监听器的绑定路径（`selected_path`）。
+///
+/// 单遥控器（地址未知）沿用 fail-closed 的旧选择（多候选拒绝盲选，`Ambiguous`）；
+/// 多遥控器（2026-12-24：目标地址集合已知）时所有候选都属于已连接遥控器——
+/// 不是歧义，优先沿用旧绑定，否则取第一路（报文接受按地址集合判定，见
+/// `report_path_accepted_for_targets`）。
+fn select_listener_path(
+    paths: &[String],
+    previous: &str,
+    targets_known: bool,
+) -> Result<String, crate::raw_input::DevicePathError> {
+    if paths.is_empty() {
+        return Err(crate::raw_input::DevicePathError::Missing);
+    }
+    if targets_known {
+        let previous = normalize_device_path(previous);
+        let preferred = paths
+            .iter()
+            .map(|path| normalize_device_path(path))
+            .find(|path| *path == previous);
+        return Ok(preferred.unwrap_or_else(|| normalize_device_path(&paths[0])));
+    }
+    crate::raw_input::select_single_device_path_preferring(paths, previous)
 }
 
 fn listener_thread(
@@ -409,19 +534,21 @@ fn run_listener(
     // 这 10 秒 | 更长窗口内按键完全不可用，而且失败与用户看到的现象毫无关联。候选只决定
     // "从哪一路开始听"；真正的归属由「应用正在用的那支」（`remote_target`）在枚举过滤
     // （`filter_paths_for_target`）、绑定审计与报文接受（同地址的其他实例路径也接受）三处收窄。
-    let selected_path = match select_single_device_path(paths) {
-        Ok(path) => normalize_device_path(&path),
-        Err(DevicePathError::Missing) => String::new(),
-        Err(DevicePathError::Ambiguous(count)) => {
-            let first =
-                normalize_device_path(paths.first().map(String::as_str).unwrap_or_default());
-            // 不打印候选路径：HID 路径含设备实例身份（LOGGING.md 隐私红线）。
-            crate::ble::gatt_note(format!(
-                "raw_input binding_initial action=ambiguous_pick matched_device_count={count}"
-            ));
-            first
-        }
-    };
+    // 多遥控器（2026-12-24）：目标地址集合已知时候选按集合收窄，多支同时在用不再算歧义。
+    let selected_path =
+        match select_listener_path(paths, "", !crate::remote_target::addresses().is_empty()) {
+            Ok(path) => normalize_device_path(&path),
+            Err(DevicePathError::Missing) => String::new(),
+            Err(DevicePathError::Ambiguous(count)) => {
+                let first =
+                    normalize_device_path(paths.first().map(String::as_str).unwrap_or_default());
+                // 不打印候选路径：HID 路径含设备实例身份（LOGGING.md 隐私红线）。
+                crate::ble::gatt_note(format!(
+                    "raw_input binding_initial action=ambiguous_pick matched_device_count={count}"
+                ));
+                first
+            }
+        };
     THREAD_CONTEXT.with(|slot| {
         *slot.borrow_mut() = Some(ListenerContext {
             selected_path: selected_path.clone(),
@@ -432,6 +559,12 @@ fn run_listener(
             binding_present: !selected_path.is_empty(),
             last_report_at: None,
             last_scan: Some(scan.signature()),
+            cast_keys: BTreeMap::new(),
+            xiaomi_keyboard_down: BTreeMap::new(),
+            xiaomi_hid_usages: BTreeMap::new(),
+            wake_keys_down: BTreeMap::new(),
+            last_activity_wake: BTreeMap::new(),
+            wake_hid_usages: BTreeMap::new(),
         });
     });
     // 每次监听器启动重置"目标兜底路径"的日志标记（2026-10-13）。
@@ -608,16 +741,16 @@ unsafe extern "system" fn window_proc(
 /// 最长空转一个退避周期（30s）。
 ///
 /// 这是纯增益信号：它只把重连**提前**，从不延后或门控任何已排定的重连。
-static DEVICE_ARRIVED_NOTIFY: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+static DEVICE_ARRIVED_NOTIFY: OnceLock<Box<dyn Fn(Option<u64>) + Send + Sync>> = OnceLock::new();
 
 /// 注册遥控器 HID 接口出现回调（lib.rs 启动时接线；重复注册保持首个）。
-pub(crate) fn set_device_arrived_notify(callback: Box<dyn Fn() + Send + Sync>) {
+pub(crate) fn set_device_arrived_notify(callback: Box<dyn Fn(Option<u64>) + Send + Sync>) {
     let _ = DEVICE_ARRIVED_NOTIFY.set(callback);
 }
 
-fn notify_device_arrived() {
+fn notify_device_arrived(address: Option<u64>) {
     if let Some(callback) = DEVICE_ARRIVED_NOTIFY.get() {
-        callback();
+        callback(address);
     }
 }
 
@@ -650,7 +783,11 @@ fn handle_device_change(handle: HRAWINPUT, event: u32) {
                 };
                 let _ = log_scan_if_changed(context, &scan);
                 let paths = &scan.paths;
-                if let Ok(found) = select_single_device_path(paths) {
+                if let Ok(found) = select_listener_path(
+                    paths,
+                    &context.selected_path,
+                    !crate::remote_target::addresses().is_empty(),
+                ) {
                     context.selected_path = normalize_device_path(&found);
                     // 绑定成功即在位：与 `set_listener_active(true)` / 审计的
                     // `binding_present` 保持同一事实（2026-12-20：此前到达不置
@@ -674,7 +811,11 @@ fn handle_device_change(handle: HRAWINPUT, event: u32) {
                     // 不必等退避到期（只提前，不延后/不门控）。
                     // 只在确实绑定到遥控器时发出——`paths` 已由
                     // `scan_raw_input_devices` 过滤为匹配设备。
-                    notify_device_arrived();
+                    // 离线/暂停设备不在已连接地址集合里，必须从热插拔路径本身解析地址，
+                    // 否则只能退回活动设备，无法唤醒对应历史遥控器。
+                    let arrived_address = remote_address_from_path(&device_path)
+                        .or_else(|| remote_address_from_path(&found));
+                    notify_device_arrived(arrived_address);
                 } else if was_unbound && is_remote {
                     // 此前未绑定、遥控器接口已出现但暂未选出唯一路径：保持等待。
                     let mut state = context.snapshot.lock().unwrap();
@@ -684,21 +825,60 @@ fn handle_device_change(handle: HRAWINPUT, event: u32) {
             }
         } else if event == GIDC_REMOVAL {
             if device_path == context.selected_path {
-                context.selected_path.clear();
-                context.binding_present = false;
-                let mut state = context.snapshot.lock().unwrap();
-                state.phase = RawInputPhase::Awaiting;
-                state.last_error = Some(
-                    "小米遥控器 HID 接口已移除（断连/睡眠），等待重新连接后自动恢复".to_owned(),
-                );
-                drop(state);
-                let _ = context.engine.send(EngineMessage::DeviceRemoved);
-                // 解绑即失去归因来源：关闭门控并清空武装宽限，避免按住中的键在
-                // 接口恢复重绑后仍带着旧武装状态被吞。
-                key_gate::set_listener_active(false);
-                crate::ble::gatt_note(
-                    "raw_input device_change action=device_removed phase=awaiting".to_owned(),
-                );
+                // 多遥控器（2026-12-24）：移除的可能是其中一支——先看还有没有别的
+                // 可用遥控器路径；仍有则改绑到它并保持 Ready，否则照旧转等待。
+                let remaining = match scan_raw_input_devices() {
+                    Ok(scan) => {
+                        let _ = log_scan_if_changed(context, &scan);
+                        scan.paths
+                    }
+                    Err(_) => Vec::new(),
+                };
+                if let Ok(found) = select_listener_path(
+                    &remaining,
+                    "",
+                    !crate::remote_target::addresses().is_empty(),
+                ) {
+                    context.selected_path = normalize_device_path(&found);
+                    context.binding_present = true;
+                    let mut state = context.snapshot.lock().unwrap();
+                    state.phase = RawInputPhase::Ready;
+                    state.matched_device_count = remaining.len() as u32;
+                    state.last_error = None;
+                    drop(state);
+                    // 被移除的设备可能留下按住状态：只重置这台设备的手势通道，
+                    // 其他仍在线设备的按住/手势不受影响（多遥控器 2026-12-24）。
+                    match crate::remote_target::match_token(&device_path) {
+                        Some(device) => {
+                            let _ = context
+                                .engine
+                                .send(EngineMessage::DeviceRemovedFrom { device });
+                        }
+                        None => {
+                            let _ = context.engine.send(EngineMessage::DeviceRemoved);
+                        }
+                    }
+                    crate::ble::gatt_note(
+                        "raw_input device_change action=device_removed phase=ready reason=other_remote_present"
+                            .to_owned(),
+                    );
+                } else {
+                    context.selected_path.clear();
+                    context.binding_present = false;
+                    let mut state = context.snapshot.lock().unwrap();
+                    state.phase = RawInputPhase::Awaiting;
+                    state.last_error = Some(
+                        "小米遥控器 HID 接口已移除（断连/睡眠），等待重新连接后自动恢复".to_owned(),
+                    );
+                    drop(state);
+                    let _ = context.engine.send(EngineMessage::DeviceRemoved);
+                    // 解绑即失去归因来源：关闭门控并清空武装宽限，避免按住中的键在
+                    // 接口恢复重绑后仍带着旧武装状态被吞。
+                    key_gate::set_listener_active(false);
+                    crate::ble::gatt_note(
+                        "raw_input device_change action=device_removed phase=awaiting".to_owned(),
+                    );
+                }
             }
         }
     });
@@ -768,9 +948,14 @@ fn audit_binding() {
         // 盲选——选中哪个由枚举顺序决定，每次审计可能不同。换绑会让按住中的按键
         // 永远等不到释放边沿（粘键），代价远高于沿用旧绑定。旧路径确实还在候选里时
         // 沿用它是无代价的；真换了设备/实例（旧路径不在候选里）才退回 Ambiguous。
+        // 多遥控器（2026-12-24）：目标地址集合已知时，过滤后的多路候选都属于已连接
+        // 遥控器，不是歧义（`select_listener_path` 优先沿用旧绑定，否则取第一路）。
         let candidate_count = paths.len();
-        match crate::raw_input::select_single_device_path_preferring(&paths, &context.selected_path)
-        {
+        match select_listener_path(
+            &paths,
+            &context.selected_path,
+            !crate::remote_target::addresses().is_empty(),
+        ) {
             Ok(path) => {
                 let rebound_path = normalize_device_path(&path);
                 // 换了还是没换？前者说明设备/实例真的变了，后者说明多候选里沿用了
@@ -895,13 +1080,15 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
             .ok_or_else(|| "Raw Input listener context is unavailable".to_owned())?;
         let normalized = normalize_device_path(&device_path);
         // 接受判据（2026-10-13 现场，纯逻辑在 `raw_input::report_path_accepted`）：
-        // 有目标地址时**只认那一支**（绑定路径或同地址的其他实例）；绑定若停在另一支上，
-        // 那一支的报文一律按"另一支"处理；还没有目标时沿用旧行为（只认绑定路径）。
-        // 现场教训：只看"报文路径 == 绑定路径"，会在启动抢绑或换机时把**另一支遥控器**的
-        // 按键当成本机按键（用户连的是 2 Pro、按 2 却让②步通过了）。
-        let accepted = crate::raw_input::report_path_accepted(
+        // 有目标地址时**只认目标地址**（绑定路径或同地址的其他实例）；多遥控器
+        // （2026-12-24）时任一已连接遥控器地址都接受；还没有目标时沿用旧行为
+        // （只认绑定路径）。现场教训：只看"报文路径 == 绑定路径"，会在启动抢绑或
+        // 换机时把**另一支遥控器**的按键当成本机按键（用户连的是 2 Pro、按 2
+        // 却让②步通过了）。
+        let targets = crate::remote_target::addresses();
+        let accepted = crate::raw_input::report_path_accepted_for_targets(
             &context.selected_path,
-            crate::remote_target::get(),
+            &targets,
             &normalized,
         );
         if !accepted {
@@ -910,6 +1097,45 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
             // 的直接证据，也是把「设备根本没发报文」与「报文被路径过滤丢弃」
             // 区分开的唯一线索（2026-09-18 现场正是无法区分这两者才迟迟定不了位）。
             if crate::raw_input::device_path_matches_xiaomi_remote(&normalized) {
+                // 失配报文不进入映射引擎，但仍可作为对应离线设备的真实按键
+                // 唤醒信号（另一支在线时，休眠历史遥控器的 HID 节点可能仍在）。
+                let wake_address = remote_address_from_path(&normalized);
+                let wake_key = wake_address
+                    .map(crate::remote_target::address_token)
+                    .unwrap_or_else(|| normalized.clone());
+                let wake_now = Instant::now();
+                if header.dwType == RIM_TYPEKEYBOARD.0 && body.len() >= size_of::<RAWKEYBOARD>() {
+                    let keyboard = unsafe { body.as_ptr().cast::<RAWKEYBOARD>().read_unaligned() };
+                    let event = RawKeyboardEvent {
+                        make_code: keyboard.MakeCode,
+                        flags: keyboard.Flags,
+                        virtual_key: keyboard.VKey,
+                        message: keyboard.Message,
+                    };
+                    let key_id = (u32::from(event.make_code) << 16) | u32::from(event.virtual_key);
+                    track_remote_wake_key(
+                        context,
+                        wake_address,
+                        &wake_key,
+                        key_id,
+                        event.is_pressed(),
+                        wake_now,
+                    );
+                } else if header.dwType == RIM_TYPEHID.0 {
+                    if let Ok(reports) = parse_raw_hid_body(body) {
+                        for report in reports {
+                            let native_vk = crate::chromecast::native_vk_for_hid_report(report);
+                            track_remote_hid_wake(
+                                context,
+                                wake_address,
+                                &wake_key,
+                                report,
+                                native_vk,
+                                wake_now,
+                            );
+                        }
+                    }
+                }
                 let (count, first) = {
                     let mut state = context.snapshot.lock().unwrap();
                     state.stale_remote_event_count += 1;
@@ -932,17 +1158,15 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
                     // 路径不能进日志；用两个布尔值保留同样的分流能力：
                     // target_known=false 说明还没连任何一支，无法按地址判断；
                     // target_known=true + address_matches_target=false = 报文来自另一支。
-                    let target = crate::remote_target::get();
-                    let address_matches_target = target
-                        .map(|address| crate::remote_target::matches_address(&normalized, address))
-                        .unwrap_or(false);
+                    let addresses = crate::remote_target::addresses();
+                    let address_matches_target = crate::remote_target::matches_any(&normalized);
                     crate::ble::gatt_note(format!(
                         "raw_input stale_remote_event first_seen binding_present={binding_present} \
                          phase={phase:?} target_known={} \
                          address_matches_target={address_matches_target} \
                          hint=遥控器仍在发报文但路径与绑定不符（多候选时期最可能），\
                          或绑定被审计清空后报文仍到达",
-                        target.is_some()
+                        !addresses.is_empty()
                     ));
                 }
                 let _ = count;
@@ -958,12 +1182,25 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
                 );
             }
         }
+        // 多遥控器（2026-12-24，对齐 Mac「操作实体遥控器时页面自动切到对应设备」）：
+        // 报文来自集合里的哪一支，哪一支就成为当前活动设备（界面/按键页跟随），
+        // 同时作为按键边沿的设备标识（手势状态按设备隔离）。
+        let matched_address = crate::remote_target::activate_matching(&normalized);
+        let device = matched_address.map(crate::remote_target::address_token);
+        // 离线/暂停设备不在已连接地址集合里：唤醒归因直接从设备路径解析地址。
+        let wake_address = matched_address.or_else(|| remote_address_from_path(&normalized));
+        let wake_key = wake_address
+            .map(crate::remote_target::address_token)
+            .unwrap_or_else(|| normalized.clone());
+        let is_chromecast_device = matched_address.is_some_and(|address| {
+            crate::ble::remote_model_for_address(address) == Some(crate::RemoteModel::Chromecast)
+        });
         let now = Instant::now();
         let raw_event_count = {
             let mut state = context.snapshot.lock().unwrap();
             state.raw_event_count += 1;
             if header.dwType == RIM_TYPEKEYBOARD.0 {
-                state.last_keyboard_report_at = Some(now);
+                state.record_keyboard_report(device.as_deref(), now);
             }
             state.raw_event_count
         };
@@ -995,8 +1232,8 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
             // 主监听器统一把已归因的小米遥控器语音 F5 转发给抑制器与
             // BLE 立即重连逻辑，避免第二个注册窗口相互覆盖。
             // 任意已归因的遥控器按下沿都刷新「遥控器此刻在工作」证据（2026-12-13：
-            // 用户按 OK 键唤醒，提示写的却是「按任意键」）。唤醒重连仍只给语音 F5，
-            // 避免方向键长按的 typematic 重复沿灌满重连消息队列。
+            // 用户按 OK 键唤醒，提示写的却是「按任意键」）。普通键只在新按下沿
+            // 按地址触发唤醒并带冷却，过滤长按 typematic 重复沿。
             if event.is_pressed() {
                 crate::key_suppressor::observe_remote_key();
             }
@@ -1004,23 +1241,140 @@ fn handle_raw_input(handle: HRAWINPUT) -> Result<(), String> {
                 let pressed = event.is_pressed();
                 let wake_reconnect = voice_f5_wake_edge(context.remote_voice_f5_pressed, pressed);
                 context.remote_voice_f5_pressed = pressed;
-                crate::key_suppressor::observe_remote_voice_f5(wake_reconnect);
+                crate::key_suppressor::observe_remote_voice_f5_for(wake_reconnect, wake_address);
+            } else {
+                let key_id = (u32::from(event.make_code) << 16) | u32::from(event.virtual_key);
+                track_remote_wake_key(
+                    context,
+                    wake_address,
+                    &wake_key,
+                    key_id,
+                    event.is_pressed(),
+                    now,
+                );
             }
             // 设备已归因的键盘事件交给引擎（additive：普通键的映射投递
             // 只走本通道，钩子不再按 VK 吞键）。
-            let _ = context
-                .engine
-                .send(EngineMessage::Keyboard { event, at: now });
+            if let Some(token) = device.as_deref().filter(|_| !is_chromecast_device) {
+                if let Some(button) = event.button() {
+                    if event.is_pressed() {
+                        let repeats = context
+                            .xiaomi_keyboard_down
+                            .get(token)
+                            .and_then(|pressed| pressed.get(&button))
+                            .is_some_and(|at| {
+                                now.saturating_duration_since(*at) < Duration::from_secs(1)
+                            });
+                        if repeats {
+                            if let Some(pressed) = context
+                                .xiaomi_keyboard_down
+                                .get_mut(token)
+                                .and_then(|pressed| pressed.get_mut(&button))
+                            {
+                                *pressed = now;
+                            }
+                        } else {
+                            context
+                                .xiaomi_keyboard_down
+                                .entry(token.to_owned())
+                                .or_default()
+                                .insert(button, now);
+                            crate::raw_input::note_recent_remote_edge(token, button, true, now);
+                        }
+                    } else {
+                        let was_down = context
+                            .xiaomi_keyboard_down
+                            .get_mut(token)
+                            .is_some_and(|pressed| pressed.remove(&button).is_some());
+                        if was_down {
+                            crate::raw_input::note_recent_remote_edge(token, button, false, now);
+                        }
+                    }
+                }
+            }
+            match device {
+                Some(device) => {
+                    let _ = context.engine.send(EngineMessage::KeyboardFrom {
+                        device,
+                        event,
+                        at: now,
+                    });
+                }
+                None => {
+                    let _ = context
+                        .engine
+                        .send(EngineMessage::Keyboard { event, at: now });
+                }
+            }
         } else if header.dwType == RIM_TYPEHID.0 {
             for report in parse_raw_hid_body(body).map_err(|error| error.to_string())? {
-                if let Some(vk) = crate::chromecast::native_vk_for_hid_report(report) {
+                let native_vk = crate::chromecast::native_vk_for_hid_report(report);
+                if let Some(vk) = native_vk {
                     crate::key_gate::arm_chromecast_native(vk);
+                }
+                track_remote_hid_wake(context, wake_address, &wake_key, report, native_vk, now);
+                if is_chromecast_device {
+                    // 多 Chromecast：Raw Input 路径自带精确设备地址 token；A3 的
+                    // HOGP 报告优先从这里进入按键引擎，ETW 同边沿由共享表吸收。
+                    if let Some(token) = device.as_deref() {
+                        let tracker = context.cast_keys.entry(token.to_owned()).or_default();
+                        let (_, edges) = tracker.edges_for_at(report, now);
+                        for edge in edges {
+                            if crate::chromecast::recent_etw_cast_edge(
+                                edge,
+                                Duration::from_millis(300),
+                            ) {
+                                continue;
+                            }
+                            crate::chromecast::note_raw_cast_edge(token, edge, now);
+                            crate::ble::gatt_note(format!(
+                                "cast_key edge button={:?} down={} source=hid",
+                                edge.button, edge.is_pressed
+                            ));
+                            let _ = context.engine.send(EngineMessage::SourceEdgeFrom {
+                                source: InputSource::RawInput,
+                                device: token.to_owned(),
+                                edge,
+                                at: now,
+                            });
+                        }
+                    }
+                    continue;
+                }
+                if native_vk.is_some() {
                     continue;
                 }
                 let usages = decode_report_usages(report).map_err(|error| error.to_string())?;
-                let _ = context
-                    .engine
-                    .send(EngineMessage::HidUsages { usages, at: now });
+                if let Some(token) = device.as_deref().filter(|_| !is_chromecast_device) {
+                    let previous = context
+                        .xiaomi_hid_usages
+                        .insert(token.to_owned(), usages.clone())
+                        .unwrap_or_default();
+                    for usage in previous.difference(&usages) {
+                        if let Some(button) = button_for_usage(*usage) {
+                            crate::raw_input::note_recent_remote_edge(token, button, false, now);
+                        }
+                    }
+                    for usage in usages.difference(&previous) {
+                        if let Some(button) = button_for_usage(*usage) {
+                            crate::raw_input::note_recent_remote_edge(token, button, true, now);
+                        }
+                    }
+                }
+                match &device {
+                    Some(device) => {
+                        let _ = context.engine.send(EngineMessage::HidUsagesFrom {
+                            device: device.clone(),
+                            usages,
+                            at: now,
+                        });
+                    }
+                    None => {
+                        let _ = context
+                            .engine
+                            .send(EngineMessage::HidUsages { usages, at: now });
+                    }
+                }
             }
         }
         Ok(())
@@ -1063,7 +1417,7 @@ impl RawInputDeviceScan {
             hid_devices: 0,
             name_failures: 0,
             remote_paths: 0,
-            target_known: crate::remote_target::get().is_some(),
+            target_known: !crate::remote_target::addresses().is_empty(),
             paths: Vec::new(),
         }
     }
@@ -1088,8 +1442,11 @@ fn raw_input_scan_note(scan: &RawInputDeviceScan) -> String {
         "no_remote_hid"
     } else if scan.paths.is_empty() && scan.target_known {
         "target_filtered"
-    } else if scan.paths.len() > 1 {
+    } else if scan.paths.len() > 1 && !scan.target_known {
         "ambiguous"
+    } else if scan.paths.len() > 1 {
+        // 多遥控器（2026-12-24）：目标地址集合已知时多路候选是正常的（每支一路）。
+        "matched_multi"
     } else {
         "matched"
     };
@@ -1157,11 +1514,12 @@ fn scan_raw_input_devices() -> Result<RawInputDeviceScan, String> {
             Err(_) => name_failures += 1,
         }
     }
-    // 两台同型号遥控器同时在线时按「应用正在用的那支」收窄候选（2026-10-13）：
-    // 地址未知时这一行是恒等变换（行为与过去完全一致）。
-    let target = crate::remote_target::get();
-    let target_known = target.is_some();
-    let paths = crate::raw_input::filter_paths_for_target(&remote_paths, target);
+    // 两台同型号遥控器同时在线时按「应用正在用的那支」收窄候选（2026-10-13）；
+    // 多遥控器（2026-12-24）按**全部已连接遥控器地址**收窄，多支同时在用时
+    // 各保留一路候选。地址未知时这一行是恒等变换（行为与过去完全一致）。
+    let targets = crate::remote_target::addresses();
+    let target_known = !targets.is_empty();
+    let paths = crate::raw_input::filter_paths_for_targets(&remote_paths, &targets);
     let remote_paths = remote_paths.len();
     Ok(RawInputDeviceScan {
         total_devices,
@@ -1208,7 +1566,9 @@ fn record_failure(snapshot: &Arc<Mutex<RawInputSnapshot>>, error: String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{raw_input_scan_note, voice_f5_wake_edge, RawInputDeviceScan};
+    use super::{
+        raw_input_scan_note, select_listener_path, voice_f5_wake_edge, RawInputDeviceScan,
+    };
 
     fn scan(
         total_devices: usize,
@@ -1255,8 +1615,15 @@ mod tests {
         let matched = raw_input_scan_note(&scan(3, 1, 2, 0, 1, 1, true));
         assert!(matched.contains("reason=matched"), "{matched}");
 
-        let ambiguous = raw_input_scan_note(&scan(3, 1, 2, 0, 2, 2, true));
+        let ambiguous = raw_input_scan_note(&scan(3, 1, 2, 0, 2, 2, false));
         assert!(ambiguous.contains("reason=ambiguous"), "{ambiguous}");
+
+        // 多遥控器（2026-12-24）：目标地址已知时多路候选 = 多支各一路，不是歧义。
+        let matched_multi = raw_input_scan_note(&scan(3, 1, 2, 0, 2, 2, true));
+        assert!(
+            matched_multi.contains("reason=matched_multi"),
+            "{matched_multi}"
+        );
     }
 
     #[test]
@@ -1273,5 +1640,39 @@ mod tests {
         assert!(!voice_f5_wake_edge(true, true));
         assert!(!voice_f5_wake_edge(true, false));
         assert!(voice_f5_wake_edge(false, true));
+    }
+
+    /// 多遥控器（2026-12-24）：目标地址已知时，过滤后的多路候选不是歧义——
+    /// 优先沿用旧绑定、否则取第一路；地址未知时保持旧的 fail-closed。
+    #[test]
+    fn select_listener_path_handles_multi_target_and_legacy_modes() {
+        let first = r"\\?\hid#vid_2717&pid_32b8#one".to_owned();
+        let second = r"\\?\hid#vid_2717&pid_32b8#two".to_owned();
+        let paths = vec![first.clone(), second.clone()];
+
+        assert_eq!(
+            select_listener_path(&paths, &first, true),
+            Ok(first.clone())
+        );
+        assert_eq!(
+            select_listener_path(&paths, &second.to_uppercase(), true),
+            Ok(second.clone())
+        );
+        // 旧绑定不在候选里：取第一路，不判失败（多支遥控器都算有效来源）。
+        assert_eq!(
+            select_listener_path(&paths, r"\\?\hid#vid_2717&pid_32b8#gone", true),
+            Ok(first.clone())
+        );
+        assert!(select_listener_path(&[], "whatever", true).is_err());
+
+        // 地址未知（单设备旧语义）：多候选仍然 fail-closed，单候选正常。
+        assert_eq!(
+            select_listener_path(&paths, "", false),
+            Err(crate::raw_input::DevicePathError::Ambiguous(2))
+        );
+        assert_eq!(
+            select_listener_path(&paths[..1], "", false),
+            Ok(first.clone())
+        );
     }
 }

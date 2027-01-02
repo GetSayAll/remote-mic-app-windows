@@ -9,6 +9,7 @@ use sayall_windows::send_input::{
     ButtonMappings, ButtonTrigger, KeyChord, KeyCode, BUTTON_MAPPINGS_SCHEMA_VERSION,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -23,6 +24,10 @@ use crate::personalized_configuration::{
 pub struct SettingsStore {
     path: PathBuf,
     access: Arc<Mutex<()>>,
+    /// 按设备映射文件（remote-button-mappings.json）的读改写串行化锁。
+    /// 与 `access` 分开：设备映射方法内部可能读取 legacy 映射（需要 access），
+    /// 固定锁序 remote_access → access，避免并发保存丢失设备条目。
+    remote_access: Arc<Mutex<()>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -30,6 +35,62 @@ pub struct SettingsStore {
 struct VoiceToolHotkeyMemory {
     vokie: Option<Vec<KeyCode>>,
     typeless: Option<Vec<KeyCode>>,
+}
+
+/// 多遥控器（2026-12-24）：按设备的按键映射（`remote-button-mappings.json`）。
+/// `devices` 键 = BLE 地址 token（12 位十六进制小写）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct RemoteButtonMappingsFile {
+    version: u32,
+    devices: BTreeMap<String, ButtonMappings>,
+}
+
+impl Default for RemoteButtonMappingsFile {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            devices: BTreeMap::new(),
+        }
+    }
+}
+
+/// 多遥控器：记住每台遥控器的型号与蓝牙系统名（对齐 Mac 档案持久化）。
+/// 重启恢复时先回填，离线卡片（尤其 Chromecast）与卡片排序无需等待重新连接。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RemoteDeviceIdentity {
+    pub model: Option<sayall_windows::RemoteModel>,
+    pub name: Option<String>,
+}
+
+impl RemoteDeviceIdentity {
+    fn normalized(self) -> Option<Self> {
+        let model = self
+            .model
+            .filter(|model| *model != sayall_windows::RemoteModel::Unknown);
+        let name = self
+            .name
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty());
+        (model.is_some() || name.is_some()).then_some(Self { model, name })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct RemoteDeviceIdentitiesFile {
+    version: u32,
+    devices: BTreeMap<String, RemoteDeviceIdentity>,
+}
+
+impl Default for RemoteDeviceIdentitiesFile {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            devices: BTreeMap::new(),
+        }
+    }
 }
 
 /// 个性化配置导入结果：整份拒收与成功分开，让界面给出与 Mac 对齐的提示。
@@ -51,6 +112,7 @@ impl SettingsStore {
         Self {
             path,
             access: Arc::new(Mutex::new(())),
+            remote_access: Arc::new(Mutex::new(())),
         }
     }
 
@@ -97,9 +159,122 @@ impl SettingsStore {
     }
 
     pub fn save_selected_remote_id(&self, device_id: String) -> Result<(), String> {
+        self.remember_remote_device(device_id)
+    }
+
+    /// 多遥控器（2026-12-24，对齐 Mac `registerBluetoothRemote` + 自动选中）：
+    /// 记住连接过的设备并设为**活动设备**。
+    ///
+    /// 同一支遥控器只保留一条记录：`device_token` 把同一设备的多种 id 形态
+    /// （扫描 / 恢复 / 保存的差异）归一，命中时用最新的形态覆盖，
+    /// 免得启动恢复拿陈旧 id 去连。
+    pub fn remember_remote_device(&self, device_id: String) -> Result<(), String> {
+        let token = sayall_windows::device_token(&device_id);
         self.update("保存小米语音遥控器设置", move |settings| {
+            if let Some(existing) = settings
+                .remote_devices
+                .iter_mut()
+                .find(|known| sayall_windows::device_token(known) == token)
+            {
+                *existing = device_id.clone();
+            } else {
+                settings.remote_devices.push(device_id.clone());
+            }
+            settings.active_remote_id = Some(device_id.clone());
+            // 旧字段继续写同一个值：降级安装的旧版本用它恢复单支设备。
             settings.selected_remote_id = Some(device_id);
         })
+    }
+
+    /// 多遥控器（2026-12-31）：启动时按 Windows 当前配对状态清理已删除配对的设备。
+    /// 现场：用户在系统设置里删掉旧遥控器配对（以及重配换地址）后，旧记录仍在
+    /// `remote_devices` 里被无限自动重连，连接页顶部一直挂着「正在寻找遥控器」
+    /// 的幽灵卡片。只移除记住列表与活动/旧单值字段里的过期项；按设备映射与
+    /// 身份缓存不动（重新配对同一地址后仍可沿用）。返回被移除的设备数量。
+    pub fn prune_unpaired_remote_devices(
+        &self,
+        paired_tokens: &BTreeSet<String>,
+    ) -> Result<usize, String> {
+        let is_paired =
+            |device_id: &str| paired_tokens.contains(&sayall_windows::device_token(device_id));
+        if self
+            .load()?
+            .remote_devices
+            .iter()
+            .all(|device_id| is_paired(device_id))
+        {
+            return Ok(0);
+        }
+        let mut removed = 0;
+        self.update("清理已删除配对的遥控器", |settings| {
+            let before = settings.remote_devices.len();
+            settings
+                .remote_devices
+                .retain(|device_id| is_paired(device_id));
+            removed = before - settings.remote_devices.len();
+            if !settings.active_remote_id.as_deref().is_some_and(is_paired) {
+                settings.active_remote_id = settings.remote_devices.first().cloned();
+            }
+            if !settings
+                .selected_remote_id
+                .as_deref()
+                .is_some_and(is_paired)
+            {
+                settings.selected_remote_id = settings.remote_devices.first().cloned();
+            }
+        })?;
+        Ok(removed)
+    }
+    /// 连接验证通过（ATVV Ready/Streaming）后记录设备，不改活动选择。
+    /// 失败/未就绪的连接不得调用，避免留下幽灵设备进入自动重连。
+    pub fn remember_verified_remote_device(&self, device_id: String) -> Result<bool, String> {
+        let token = sayall_windows::device_token(&device_id);
+        if token.is_empty() {
+            return Ok(false);
+        }
+        let existing = self.load()?;
+        if existing
+            .remote_devices
+            .iter()
+            .any(|known| known == &device_id)
+        {
+            return Ok(false);
+        }
+        self.update("记录已验证的小米语音遥控器", move |settings| {
+            if let Some(current) = settings
+                .remote_devices
+                .iter_mut()
+                .find(|known| sayall_windows::device_token(known) == token)
+            {
+                *current = device_id.clone();
+            } else {
+                settings.remote_devices.push(device_id.clone());
+            }
+        })?;
+        Ok(true)
+    }
+
+    /// 只在设备已经验证并记住时更新活动设备/旧单值字段；未验证的新设备不落盘。
+    pub fn save_active_remote_id_if_remembered(&self, device_id: String) -> Result<bool, String> {
+        let token = sayall_windows::device_token(&device_id);
+        let loaded = self.load()?;
+        let remembered = loaded
+            .remote_devices
+            .iter()
+            .any(|known| sayall_windows::device_token(known) == token);
+        if !remembered {
+            return Ok(false);
+        }
+        if loaded.active_remote_id.as_deref() == Some(device_id.as_str())
+            && loaded.selected_remote_id.as_deref() == Some(device_id.as_str())
+        {
+            return Ok(false);
+        }
+        self.update("保存当前活动遥控器设置", move |settings| {
+            settings.active_remote_id = Some(device_id.clone());
+            settings.selected_remote_id = Some(device_id);
+        })?;
+        Ok(true)
     }
 
     pub fn save_check_prerelease_updates(&self, enabled: bool) -> Result<(), String> {
@@ -221,15 +396,49 @@ impl SettingsStore {
     }
 
     pub fn load_chromecast_voice_mode(&self) -> Result<ChromecastVoiceMode, String> {
-        self.load().map(|settings| settings.chromecast_voice_mode)
+        self.load_chromecast_voice_mode_for(None)
+    }
+
+    pub fn load_chromecast_voice_mode_for(
+        &self,
+        device_token: Option<&str>,
+    ) -> Result<ChromecastVoiceMode, String> {
+        self.load().map(|settings| {
+            device_token
+                .map(str::trim)
+                .filter(|token| !token.is_empty())
+                .and_then(|token| {
+                    settings
+                        .chromecast_voice_modes
+                        .get(&token.to_ascii_lowercase())
+                        .copied()
+                })
+                .unwrap_or(settings.chromecast_voice_mode)
+        })
     }
 
     pub fn save_chromecast_voice_mode(
         &self,
         mode: ChromecastVoiceMode,
     ) -> Result<ChromecastVoiceMode, String> {
+        self.save_chromecast_voice_mode_for(None, mode)
+    }
+
+    pub fn save_chromecast_voice_mode_for(
+        &self,
+        device_token: Option<&str>,
+        mode: ChromecastVoiceMode,
+    ) -> Result<ChromecastVoiceMode, String> {
+        let token = device_token
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+            .map(str::to_ascii_lowercase);
         self.update("保存 Chromecast 语音键模式设置", move |settings| {
-            settings.chromecast_voice_mode = mode;
+            if let Some(token) = token {
+                settings.chromecast_voice_modes.insert(token, mode);
+            } else {
+                settings.chromecast_voice_mode = mode;
+            }
         })?;
         Ok(mode)
     }
@@ -542,14 +751,6 @@ impl SettingsStore {
         self.load_button_mappings_from_path(self.button_mappings_path())
     }
 
-    /// Chromecast 使用独立按键配置文件（不覆盖小米映射）。
-    pub fn load_button_mappings_for_model(
-        &self,
-        model: sayall_windows::RemoteModel,
-    ) -> Result<ButtonMappings, String> {
-        self.load_button_mappings_from_path(self.button_mappings_path_for_model(model))
-    }
-
     fn load_button_mappings_from_path(&self, path: PathBuf) -> Result<ButtonMappings, String> {
         let _guard = lock(&self.access);
         let contents = match fs::read_to_string(&path) {
@@ -608,14 +809,6 @@ impl SettingsStore {
         self.save_button_mappings_at(self.button_mappings_path(), mappings, false)
     }
 
-    pub fn save_button_mappings_for_model(
-        &self,
-        model: sayall_windows::RemoteModel,
-        mappings: ButtonMappings,
-    ) -> Result<ButtonMappings, String> {
-        self.save_button_mappings_at(self.button_mappings_path_for_model(model), mappings, false)
-    }
-
     /// 显式「恢复默认 / 导入配置」保存：允许替换读不出的现有文件，
     /// 但覆盖前同样必须留下时间戳备份。
     pub fn replace_button_mappings(
@@ -623,14 +816,6 @@ impl SettingsStore {
         mappings: ButtonMappings,
     ) -> Result<ButtonMappings, String> {
         self.save_button_mappings_at(self.button_mappings_path(), mappings, true)
-    }
-
-    pub fn replace_button_mappings_for_model(
-        &self,
-        model: sayall_windows::RemoteModel,
-        mappings: ButtonMappings,
-    ) -> Result<ButtonMappings, String> {
-        self.save_button_mappings_at(self.button_mappings_path_for_model(model), mappings, true)
     }
 
     fn save_button_mappings_at(
@@ -726,17 +911,27 @@ impl SettingsStore {
         &self,
         path: &Path,
     ) -> Result<crate::personalized_configuration::ExportOutcome, String> {
-        self.export_personalized_configuration_for_model(path, sayall_windows::RemoteModel::Unknown)
+        self.export_personalized_configuration_for_device(path, None)
     }
-
-    pub fn export_personalized_configuration_for_model(
+    pub fn export_personalized_configuration_for_device(
         &self,
         path: &Path,
-        model: sayall_windows::RemoteModel,
+        device_id: Option<&str>,
     ) -> Result<crate::personalized_configuration::ExportOutcome, String> {
         let settings = self.load()?;
-        let mappings = self.load_button_mappings_for_model(model)?;
-        let outcome = crate::personalized_configuration::build_export(&settings, &mappings);
+        let mappings = match device_id {
+            Some(device_id) => self.load_device_button_mappings(device_id)?,
+            None => self.load_button_mappings()?,
+        };
+        let mut device_mappings = self.load_remote_button_mappings()?;
+        if let Some(token) = device_id.and_then(sayall_windows::remote_address_token) {
+            device_mappings.insert(token, mappings.clone());
+        }
+        let outcome = crate::personalized_configuration::build_export_with_devices(
+            &settings,
+            &mappings,
+            &device_mappings,
+        );
         let contents = serde_json::to_vec_pretty(&outcome.file)
             .map_err(|error| format!("序列化个性化配置失败：{error}"))?;
         fs::write(path, contents).map_err(|error| format!("写入个性化配置失败：{error}"))?;
@@ -747,13 +942,14 @@ impl SettingsStore {
         &self,
         path: &Path,
     ) -> Result<PersonalizedImportResult, String> {
-        self.import_personalized_configuration_for_model(path, sayall_windows::RemoteModel::Unknown)
+        self.import_personalized_configuration_for_device(path, None, true)
     }
 
-    pub fn import_personalized_configuration_for_model(
+    pub fn import_personalized_configuration_for_device(
         &self,
         path: &Path,
-        model: sayall_windows::RemoteModel,
+        device_id: Option<&str>,
+        sync_legacy: bool,
     ) -> Result<PersonalizedImportResult, String> {
         let metadata =
             fs::metadata(path).map_err(|error| format!("读取个性化配置失败：{error}"))?;
@@ -774,6 +970,7 @@ impl SettingsStore {
             adoption,
             notices,
             mappings: imported_mappings,
+            device_mappings: imported_device_mappings,
         } = parsed;
 
         // 完整解析并宽容修复通过后才触碰应用配置，实现失败不改变现状。
@@ -809,11 +1006,64 @@ impl SettingsStore {
             Ok(mappings) => mappings,
             Err(_) => return Ok(PersonalizedImportResult::InvalidFile),
         };
+        // 多遥控器：逐设备映射（`deviceButtonMappings`）按单条宽容修复；坏条目跳过，
+        // 不影响主映射与其他设备的恢复。
+        let mut imported_devices = BTreeMap::new();
+        let mut skipped_devices = 0u32;
+        for (token, raw) in imported_device_mappings {
+            let (mut device_mapping, repairs) = raw
+                .migrate_legacy_hold_repeat()
+                .migrate_preset_focus_profiles()
+                .migrate_per_button_replace()
+                .repaired_for_load();
+            log_button_mapping_repairs(&repairs);
+            device_mapping.replace.clear();
+            match device_mapping.normalized() {
+                Ok(normalized) => {
+                    imported_devices.insert(token, normalized);
+                }
+                Err(_) => skipped_devices = skipped_devices.saturating_add(1),
+            }
+        }
+        if skipped_devices > 0 {
+            sayall_windows::gatt_note(format!(
+                "personalized_configuration action=import device_mappings skipped={skipped_devices}"
+            ));
+        }
 
-        let previous_mappings = self
-            .load_button_mappings_for_model(model)
-            .unwrap_or_default();
-        self.replace_button_mappings_for_model(model, mappings.clone())?;
+        // 旧版文件没有按设备映射：沿用原行为作用于当前活动设备（无活动设备时写全局）；
+        // 新版文件恢复全部按设备映射，并对当前活动设备优先取对应条目，缺失时回落顶层映射。
+        let active_token = device_id.and_then(sayall_windows::remote_address_token);
+        let mut mappings = mappings;
+        if let Some(token) = active_token.as_deref() {
+            if let Some(active_mapping) = imported_devices.get(token) {
+                mappings = active_mapping.clone();
+            } else {
+                imported_devices.insert(token.to_owned(), mappings.clone());
+            }
+        }
+
+        let previous_remote_file = self.load_remote_button_mappings_file().ok();
+        let previous_global = self.load_button_mappings().unwrap_or_default();
+        let update_legacy = active_token.is_none() || sync_legacy;
+        let apply_result: Result<(), String> = (|| {
+            if !imported_devices.is_empty() {
+                self.merge_remote_button_mappings(&imported_devices)?;
+            }
+            if update_legacy {
+                self.replace_button_mappings(mappings.clone())?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = apply_result {
+            if let Some(snapshot) = previous_remote_file.as_ref() {
+                let _ = self.restore_remote_button_mappings_file(snapshot);
+            }
+            if update_legacy {
+                let _ = self.replace_button_mappings(previous_global.clone());
+            }
+            return Err(error);
+        }
 
         let adoption_for_update = adoption.clone();
         let update_result = self.update("导入个性化配置", move |settings| {
@@ -871,8 +1121,13 @@ impl SettingsStore {
             }
         });
         if let Err(error) = update_result {
-            // 失败不改变现状：映射回滚到导入前。
-            let _ = self.replace_button_mappings_for_model(model, previous_mappings);
+            // 失败不改变现状：恢复导入前的按设备文件与全局映射。
+            if let Some(snapshot) = previous_remote_file.as_ref() {
+                let _ = self.restore_remote_button_mappings_file(snapshot);
+            }
+            if update_legacy {
+                let _ = self.replace_button_mappings(previous_global);
+            }
             return Err(error);
         }
 
@@ -1329,16 +1584,259 @@ impl SettingsStore {
         self.path.with_file_name("button-mappings.json")
     }
 
-    fn chromecast_button_mappings_path(&self) -> PathBuf {
-        self.path.with_file_name("button-mappings-chromecast.json")
+    fn remote_button_mappings_path(&self) -> PathBuf {
+        self.path.with_file_name("remote-button-mappings.json")
     }
 
-    fn button_mappings_path_for_model(&self, model: sayall_windows::RemoteModel) -> PathBuf {
-        if model == sayall_windows::RemoteModel::Chromecast {
-            self.chromecast_button_mappings_path()
-        } else {
-            self.button_mappings_path()
+    fn remote_device_identities_path(&self) -> PathBuf {
+        self.path.with_file_name("remote-device-identities.json")
+    }
+
+    fn load_remote_device_identities_file(&self) -> Result<RemoteDeviceIdentitiesFile, String> {
+        match fs::read_to_string(self.remote_device_identities_path()) {
+            Ok(contents) => {
+                let contents = contents.strip_prefix('\u{feff}').unwrap_or(&contents);
+                serde_json::from_str(contents)
+                    .map_err(|error| format!("解析遥控器身份缓存失败：{error}"))
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                Ok(RemoteDeviceIdentitiesFile::default())
+            }
+            Err(error) => Err(format!("读取遥控器身份缓存失败：{error}")),
         }
+    }
+
+    fn write_remote_device_identities_file(
+        &self,
+        file: &RemoteDeviceIdentitiesFile,
+    ) -> Result<(), String> {
+        let contents = serde_json::to_vec_pretty(file)
+            .map_err(|error| format!("序列化遥控器身份缓存失败：{error}"))?;
+        let path = self.remote_device_identities_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("创建遥控器身份缓存目录失败：{error}"))?;
+        }
+        write_bytes_atomically(&path, &contents, "保存遥控器身份缓存失败")
+    }
+
+    /// 启动恢复用：读取记住的遥控器型号/系统名（损坏文件按空处理，不阻断启动）。
+    pub fn load_remote_device_identities(&self) -> BTreeMap<String, RemoteDeviceIdentity> {
+        let _guard = lock(&self.remote_access);
+        let Ok(file) = self.load_remote_device_identities_file() else {
+            return BTreeMap::new();
+        };
+        file.devices
+            .into_iter()
+            .filter_map(|(token, identity)| {
+                identity
+                    .normalized()
+                    .map(|identity| (token.trim().to_ascii_lowercase(), identity))
+            })
+            .filter(|(token, _)| !token.is_empty())
+            .collect()
+    }
+
+    /// 记录一台遥控器的型号/系统名；内容未变时不写盘。
+    pub fn remember_remote_device_identity(
+        &self,
+        device_id: &str,
+        identity: RemoteDeviceIdentity,
+    ) -> Result<bool, String> {
+        let Some(token) = sayall_windows::remote_address_token(device_id) else {
+            return Ok(false);
+        };
+        let Some(identity) = identity.normalized() else {
+            return Ok(false);
+        };
+        let _guard = lock(&self.remote_access);
+        let mut file = self.load_remote_device_identities_file()?;
+        if file.devices.get(&token) == Some(&identity) {
+            return Ok(false);
+        }
+        file.version = 1;
+        file.devices.insert(token, identity);
+        self.write_remote_device_identities_file(&file)?;
+        Ok(true)
+    }
+
+    fn load_remote_button_mappings_file(&self) -> Result<RemoteButtonMappingsFile, String> {
+        match fs::read_to_string(self.remote_button_mappings_path()) {
+            Ok(contents) => {
+                let contents = contents.strip_prefix('\u{feff}').unwrap_or(&contents);
+                serde_json::from_str(contents)
+                    .map_err(|error| format!("解析按设备按键映射失败：{error}"))
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                Ok(RemoteButtonMappingsFile::default())
+            }
+            Err(error) => Err(format!("读取按设备按键映射失败：{error}")),
+        }
+    }
+
+    /// 导入多遥控器映射：按设备 token 合并进 `remote-button-mappings.json`，
+    /// 不删除本机其他设备的已有映射。
+    fn merge_remote_button_mappings(
+        &self,
+        imported: &BTreeMap<String, ButtonMappings>,
+    ) -> Result<(), String> {
+        let _guard = lock(&self.remote_access);
+        let mut file = self.load_remote_button_mappings_file()?;
+        file.version = 1;
+        for (token, mappings) in imported {
+            file.devices.insert(token.clone(), mappings.clone());
+        }
+        self.write_remote_button_mappings_file(&file)
+    }
+
+    fn restore_remote_button_mappings_file(
+        &self,
+        snapshot: &RemoteButtonMappingsFile,
+    ) -> Result<(), String> {
+        let _guard = lock(&self.remote_access);
+        self.write_remote_button_mappings_file(snapshot)
+    }
+
+    fn write_remote_button_mappings_file(
+        &self,
+        file: &RemoteButtonMappingsFile,
+    ) -> Result<(), String> {
+        let contents = serde_json::to_vec_pretty(file)
+            .map_err(|error| format!("序列化按设备按键映射失败：{error}"))?;
+        let path = self.remote_button_mappings_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("创建按设备按键映射目录失败：{error}"))?;
+        }
+        write_bytes_atomically(&path, &contents, "保存按设备按键映射失败")
+    }
+
+    /// 多遥控器（2026-12-24）：按设备的按键映射全集（键 = BLE 地址 token）。
+    pub fn load_remote_button_mappings(&self) -> Result<BTreeMap<String, ButtonMappings>, String> {
+        let _guard = lock(&self.remote_access);
+        let file = self.load_remote_button_mappings_file()?;
+        Ok(file
+            .devices
+            .into_iter()
+            .filter_map(|(device, mappings)| {
+                mappings
+                    .normalized()
+                    .ok()
+                    .map(|normalized| (device, normalized))
+            })
+            .collect())
+    }
+
+    /// 多遥控器（对齐 Mac「首支遥控器沿用现有配置、新遥控器从默认映射开始」）：
+    /// 确保该设备在按设备映射表里有一条记录。
+    pub fn ensure_remote_mapping_for_device(&self, device_id: &str) -> Result<(), String> {
+        let Some(token) = sayall_windows::remote_address_token(device_id) else {
+            return Ok(());
+        };
+        let _guard = lock(&self.remote_access);
+        let mut file = self.load_remote_button_mappings_file()?;
+        if file.devices.contains_key(&token) {
+            return Ok(());
+        }
+        let mapping = if file.devices.is_empty() {
+            self.load_button_mappings()?
+        } else {
+            ButtonMappings::default()
+        };
+        file.version = 1;
+        file.devices.insert(token, mapping);
+        self.write_remote_button_mappings_file(&file)
+    }
+
+    /// 保存当前设备的按键映射。
+    ///
+    /// `sync_legacy=true`（旧版单遥控器/非 Chromecast 设备）同时写入全局
+    /// legacy 文件：保持升级后可降级回旧版、旧版读取路径与引擎无设备通道
+    /// 都拿到最新配置；`sync_legacy=false`（Chromecast 等）只写自己的条目，
+    /// 不污染全局 legacy 文件。
+    pub fn save_device_button_mappings(
+        &self,
+        device_id: &str,
+        mappings: ButtonMappings,
+        sync_legacy: bool,
+    ) -> Result<ButtonMappings, String> {
+        let _guard = lock(&self.remote_access);
+        if sync_legacy {
+            let saved = self.save_button_mappings(mappings)?;
+            self.write_device_mapping_entry(device_id, &saved)?;
+            return Ok(saved);
+        }
+        let normalized = mappings
+            .normalized()
+            .map_err(|error| format!("按键映射无效：{error}"))?;
+        self.write_device_mapping_entry(device_id, &normalized)?;
+        Ok(normalized)
+    }
+
+    /// 恢复默认（显式覆盖）：`sync_legacy` 语义同上。
+    pub fn replace_device_button_mappings(
+        &self,
+        device_id: &str,
+        mappings: ButtonMappings,
+        sync_legacy: bool,
+    ) -> Result<ButtonMappings, String> {
+        let _guard = lock(&self.remote_access);
+        if sync_legacy {
+            let saved = self.replace_button_mappings(mappings)?;
+            self.write_device_mapping_entry(device_id, &saved)?;
+            return Ok(saved);
+        }
+        let normalized = mappings
+            .normalized()
+            .map_err(|error| format!("按键映射无效：{error}"))?;
+        self.write_device_mapping_entry(device_id, &normalized)?;
+        Ok(normalized)
+    }
+
+    fn write_device_mapping_entry(
+        &self,
+        device_id: &str,
+        mappings: &ButtonMappings,
+    ) -> Result<(), String> {
+        let Some(token) = sayall_windows::remote_address_token(device_id) else {
+            return Ok(());
+        };
+        let mut file = self.load_remote_button_mappings_file()?;
+        file.version = 1;
+        file.devices.insert(token, mappings.clone());
+        self.write_remote_button_mappings_file(&file)
+    }
+
+    /// 读取某台遥控器的独立映射；没有建档时回落全局映射（与引擎通道口径一致）。
+    pub fn load_device_button_mappings(&self, device_id: &str) -> Result<ButtonMappings, String> {
+        let _guard = lock(&self.remote_access);
+        if let Some(token) = sayall_windows::remote_address_token(device_id) {
+            let file = self.load_remote_button_mappings_file()?;
+            if let Some(mappings) = file.devices.get(&token) {
+                return mappings
+                    .clone()
+                    .normalized()
+                    .map_err(|error| format!("按键映射无效：{error}"));
+            }
+        }
+        self.load_button_mappings()
+    }
+
+    /// 按 BLE 地址 token 直接写某台遥控器的映射（组合动作引用清理等内部联动）。
+    pub fn save_remote_mapping_by_token(
+        &self,
+        token: &str,
+        mappings: ButtonMappings,
+    ) -> Result<ButtonMappings, String> {
+        let _guard = lock(&self.remote_access);
+        let normalized = mappings
+            .normalized()
+            .map_err(|error| format!("按键映射无效：{error}"))?;
+        let mut file = self.load_remote_button_mappings_file()?;
+        file.version = 1;
+        file.devices.insert(token.to_owned(), normalized.clone());
+        self.write_remote_button_mappings_file(&file)?;
+        Ok(normalized)
     }
 
     fn combined_actions_path(&self) -> PathBuf {
@@ -1868,7 +2366,10 @@ mod tests {
         assert_eq!(loaded[0].name, "记事本");
         let rewritten: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(rewritten["schema_version"], 8);
+        assert_eq!(
+            rewritten["schema_version"],
+            serde_json::json!(AppSettings::default().schema_version)
+        );
         assert_eq!(rewritten["local_transcript_history_enabled"], false);
 
         // 关闭总开关强制关闭录音；关闭状态下不能单独打开录音。
@@ -1932,6 +2433,94 @@ mod tests {
             .unwrap_or(0)
     }
 
+    /// 多遥控器（2026-12-30）：记住遥控器型号/系统名供启动恢复与离线卡片排序使用。
+    #[test]
+    fn remote_device_identity_roundtrip_keeps_model_and_name() {
+        #[cfg(windows)]
+        {
+            let base = mapping_test_dir("settings-remote-identity");
+            let path = base.join("settings.json");
+            let store = SettingsStore::new(path);
+            let device = "BluetoothLE#BluetoothLE00:11:22:33:44:55-C0:5D:39:C2:D9:DB";
+            let token = sayall_windows::remote_address_token(device).unwrap();
+            assert!(store.load_remote_device_identities().is_empty());
+
+            let identity = RemoteDeviceIdentity {
+                model: Some(sayall_windows::RemoteModel::Chromecast),
+                name: Some("Cast".to_owned()),
+            };
+            assert!(store
+                .remember_remote_device_identity(device, identity.clone())
+                .unwrap());
+            assert!(
+                !store
+                    .remember_remote_device_identity(device, identity.clone())
+                    .unwrap(),
+                "内容未变不重复写盘"
+            );
+            let loaded = store.load_remote_device_identities();
+            assert_eq!(loaded.get(&token), Some(&identity));
+
+            let renamed = RemoteDeviceIdentity {
+                model: Some(sayall_windows::RemoteModel::Unknown),
+                name: Some("  Living Room  ".to_owned()),
+            };
+            assert!(store
+                .remember_remote_device_identity(device, renamed)
+                .unwrap());
+            let loaded = store.load_remote_device_identities();
+            assert_eq!(
+                loaded.get(&token),
+                Some(&RemoteDeviceIdentity {
+                    model: None,
+                    name: Some("Living Room".to_owned()),
+                })
+            );
+            let _ = std::fs::remove_dir_all(base);
+        }
+    }
+
+    /// 多遥控器（2026-12-30）：连接验证后才落盘；未验证设备不占活动/列表。
+    #[test]
+    fn verified_remote_persistence_only_marks_confirmed_devices() {
+        #[cfg(windows)]
+        {
+            let base = mapping_test_dir("settings-verified-remote");
+            let path = base.join("settings.json");
+            let store = SettingsStore::new(path);
+
+            let device = "BluetoothLE#BluetoothLE00:11:22:33:44:55-C0:5D:39:C2:D9:DB";
+
+            assert!(!store
+                .save_active_remote_id_if_remembered(device.to_owned())
+                .unwrap());
+            assert!(store.load().unwrap().remote_devices.is_empty());
+
+            store
+                .remember_remote_device(
+                    "BluetoothLE#BluetoothLE00:11:22:33:44:55-12:34:56:78:9A:BC".to_owned(),
+                )
+                .unwrap();
+            assert!(store
+                .remember_verified_remote_device(device.to_owned())
+                .unwrap());
+            let loaded = store.load().unwrap();
+            assert_eq!(loaded.remote_devices.len(), 2);
+            assert_eq!(
+                loaded.active_remote_id.as_deref(),
+                Some("BluetoothLE#BluetoothLE00:11:22:33:44:55-12:34:56:78:9A:BC"),
+                "记住已验证设备不得抢当前活动设备"
+            );
+            assert!(store
+                .save_active_remote_id_if_remembered(device.to_owned())
+                .unwrap());
+            let loaded = store.load().unwrap();
+            assert_eq!(loaded.active_remote_id.as_deref(), Some(device));
+            assert_eq!(loaded.selected_remote_id.as_deref(), Some(device));
+            let _ = std::fs::remove_dir_all(base);
+        }
+    }
+
     /// 2026-12-21 现场：settings.json 无法解析时启动按默认值继续，但所有保存都
     /// 因重新解析失败而报错，向导连接遥控器在保存设备选择时 2ms 内失败。
     /// 保存路径必须自愈：先按时间戳保留原始字节，再写入本次修改后的有效设置。
@@ -1979,6 +2568,107 @@ mod tests {
         assert!(store.save_selected_remote_id("remote-2".to_owned()).is_ok());
 
         assert_eq!(settings_backup_count(&path), 1);
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// 多遥控器（2026-12-24）：`remember_remote_device` 累积设备列表并把最新连接
+    /// 设为活动设备；同一支（按 `device_token` 归一）只保留一条，旧形态被新形态覆盖。
+    #[test]
+    fn remember_remote_device_keeps_multiple_devices_and_marks_active() {
+        let base = mapping_test_dir("settings-multi-remote");
+        let path = base.join("settings.json");
+        let store = SettingsStore::new(path.clone());
+
+        store.remember_remote_device("remote-a".to_owned()).unwrap();
+        store.remember_remote_device("remote-b".to_owned()).unwrap();
+        let loaded = store.load().unwrap();
+        assert_eq!(
+            loaded.remote_devices,
+            vec!["remote-a".to_owned(), "remote-b".to_owned()]
+        );
+        assert_eq!(loaded.active_remote_id.as_deref(), Some("remote-b"));
+        assert_eq!(
+            loaded.selected_remote_id.as_deref(),
+            Some("remote-b"),
+            "旧单值字段同步最新活动设备（降级兼容）"
+        );
+
+        // 重新选中已记住的设备：不重复入列，只切换活动设备。
+        store.remember_remote_device("remote-a".to_owned()).unwrap();
+        let loaded = store.load().unwrap();
+        assert_eq!(
+            loaded.remote_devices,
+            vec!["remote-a".to_owned(), "remote-b".to_owned()]
+        );
+        assert_eq!(loaded.active_remote_id.as_deref(), Some("remote-a"));
+
+        // 同一支设备的不同 id 形态（Windows 按蓝牙地址归一 token）：只留一条，
+        // 用最新形态覆盖，避免启动恢复拿陈旧 id 去连。
+        #[cfg(windows)]
+        {
+            let upper = "BluetoothLE#BluetoothLE00:11:22:33:44:55-C0:5D:39:C2:D9:DB";
+            let lower = "BluetoothLE#BluetoothLE00:11:22:33:44:55-c0:5d:39:c2:d9:db";
+            store.remember_remote_device(upper.to_owned()).unwrap();
+            store.remember_remote_device(lower.to_owned()).unwrap();
+            let loaded = store.load().unwrap();
+            assert_eq!(
+                loaded
+                    .remote_devices
+                    .iter()
+                    .filter(|device| device.starts_with("BluetoothLE"))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                loaded.remote_devices.last().map(String::as_str),
+                Some(lower)
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// 多遥控器（2026-12-31）：启动清理已删除配对的旧设备（现场：手动删除两个
+    /// 小米配对、A3 重新配对换地址后，旧地址仍留在记住列表里被无限「寻找」）。
+    #[test]
+    fn prune_unpaired_remote_devices_drops_deleted_pairings_and_repoints_active() {
+        let base = mapping_test_dir("settings-prune-unpaired");
+        let path = base.join("settings.json");
+        let store = SettingsStore::new(path.clone());
+        let keep = "remote-keep";
+        let another = "remote-another";
+        let stale = "remote-stale";
+        store.remember_remote_device(keep.to_owned()).unwrap();
+        store.remember_remote_device(another.to_owned()).unwrap();
+        store.remember_remote_device(stale.to_owned()).unwrap();
+
+        let mut paired = BTreeSet::new();
+        paired.insert(sayall_windows::device_token(keep));
+        paired.insert(sayall_windows::device_token(another));
+
+        let removed = store.prune_unpaired_remote_devices(&paired).unwrap();
+        assert_eq!(removed, 1);
+        let loaded = store.load().unwrap();
+        assert_eq!(
+            loaded.remote_devices,
+            vec![keep.to_owned(), another.to_owned()]
+        );
+        assert_eq!(loaded.active_remote_id.as_deref(), Some(keep));
+        assert_eq!(loaded.selected_remote_id.as_deref(), Some(keep));
+
+        // 已无可清理项：不重复写盘。
+        assert_eq!(store.prune_unpaired_remote_devices(&paired).unwrap(), 0);
+
+        // 蓝牙开启但配对全删：清空记住列表并清掉活动引用。
+        let removed = store
+            .prune_unpaired_remote_devices(&BTreeSet::new())
+            .unwrap();
+        assert_eq!(removed, 2);
+        let loaded = store.load().unwrap();
+        assert!(loaded.remote_devices.is_empty());
+        assert!(loaded.active_remote_id.is_none());
+        assert!(loaded.selected_remote_id.is_none());
 
         let _ = std::fs::remove_dir_all(base);
     }
@@ -2446,18 +3136,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(base);
     }
 
+    #[cfg(windows)]
     #[test]
-    fn chromecast_button_mappings_are_isolated_from_xiaomi_profile() {
+    fn device_button_mappings_are_isolated_between_remotes() {
         let base = std::env::temp_dir().join(format!(
-            "sayall-test-chromecast-mappings-{}-{}",
+            "sayall-test-device-mappings-{}-{}",
             std::process::id(),
             line!()
         ));
         let _ = std::fs::remove_dir_all(&base);
-        let path = base.join("settings.json");
-        let store = SettingsStore::new(path);
-        let chromecast_path = store.chromecast_button_mappings_path();
-        let _ = std::fs::remove_file(&chromecast_path);
+        std::fs::create_dir_all(&base).unwrap();
+        let store = SettingsStore::new(base.join("settings.json"));
+        let xiaomi_id = "BluetoothLE#BluetoothLE44:0f:b4:06:b6:74-c0:5d:39:c2:d9:db";
+        let cast_id = "BluetoothLE#BluetoothLE44:0f:b4:06:b6:74-47:54:51:45:a8:2a";
+        assert_ne!(
+            sayall_windows::remote_address_token(xiaomi_id),
+            sayall_windows::remote_address_token(cast_id)
+        );
+
+        let mut legacy = ButtonMappings::default();
+        legacy
+            .focus_profiles
+            .insert("legacy-profile".to_owned(), Default::default());
+        store.save_button_mappings(legacy).unwrap();
 
         let mut xiaomi = ButtonMappings::default();
         xiaomi.focus_profiles.insert(
@@ -2465,44 +3166,218 @@ mod tests {
             sayall_windows::focus::AppFocusProfile::default(),
         );
         let mut chromecast = ButtonMappings::default();
-        chromecast.focus_profiles.insert(
-            "chromecast-profile".to_owned(),
-            sayall_windows::focus::AppFocusProfile::default(),
+        chromecast.actions.insert(
+            sayall_windows::raw_input::RemoteButton::Youtube,
+            sayall_windows::send_input::ButtonActions {
+                single: sayall_windows::send_input::ButtonAction::Shortcut {
+                    chord: KeyChord {
+                        keys: vec![KeyCode::Escape],
+                    },
+                },
+                ..Default::default()
+            },
         );
-        store.save_button_mappings(xiaomi).unwrap();
         store
-            .save_button_mappings_for_model(sayall_windows::RemoteModel::Chromecast, chromecast)
+            .save_device_button_mappings(xiaomi_id, xiaomi, false)
+            .unwrap();
+        store
+            .save_device_button_mappings(cast_id, chromecast.clone(), false)
             .unwrap();
 
-        let legacy = store.load_button_mappings().unwrap();
-        assert!(legacy.focus_profiles.contains_key("xiaomi-profile"));
-        assert!(!legacy.focus_profiles.contains_key("chromecast-profile"));
-        let cast = store
-            .load_button_mappings_for_model(sayall_windows::RemoteModel::Chromecast)
-            .unwrap();
-        assert!(cast.focus_profiles.contains_key("chromecast-profile"));
-        assert!(!cast.focus_profiles.contains_key("xiaomi-profile"));
-        assert_ne!(
-            store.button_mappings_path(),
-            store.chromecast_button_mappings_path()
+        // Chromecast 保存（sync_legacy=false）不得改写全局 legacy 文件
+        // （否则无地址兜底/降级旧版会串到其它设备）。
+        let legacy_after = store.load_button_mappings().unwrap();
+        assert!(legacy_after.focus_profiles.contains_key("legacy-profile"));
+        assert!(!legacy_after.focus_profiles.contains_key("xiaomi-profile"));
+        assert!(!legacy_after
+            .actions
+            .contains_key(&sayall_windows::raw_input::RemoteButton::Youtube));
+
+        let loaded_xiaomi = store.load_device_button_mappings(xiaomi_id).unwrap();
+        assert!(loaded_xiaomi.focus_profiles.contains_key("xiaomi-profile"));
+        assert!(!loaded_xiaomi
+            .actions
+            .contains_key(&sayall_windows::raw_input::RemoteButton::Youtube));
+        let loaded_cast = store.load_device_button_mappings(cast_id).unwrap();
+        assert!(!loaded_cast.focus_profiles.contains_key("xiaomi-profile"));
+        assert_eq!(
+            loaded_cast
+                .actions
+                .get(&sayall_windows::raw_input::RemoteButton::Youtube)
+                .unwrap()
+                .single,
+            chromecast
+                .actions
+                .get(&sayall_windows::raw_input::RemoteButton::Youtube)
+                .unwrap()
+                .single
         );
+
+        // 非 Chromecast 保存（sync_legacy=true）同步回写全局 legacy 文件，
+        // 保证旧版单遥控器降级读取最新映射；随后 Chromecast 保存仍不覆盖它。
+        let mut xiaomi_synced = loaded_xiaomi.clone();
+        xiaomi_synced.focus_profiles.insert(
+            "xiaomi-synced".to_owned(),
+            sayall_windows::focus::AppFocusProfile::default(),
+        );
+        store
+            .save_device_button_mappings(xiaomi_id, xiaomi_synced, true)
+            .unwrap();
+        let synced_legacy = store.load_button_mappings().unwrap();
+        assert!(synced_legacy.focus_profiles.contains_key("xiaomi-synced"));
+        assert!(!synced_legacy
+            .actions
+            .contains_key(&sayall_windows::raw_input::RemoteButton::Youtube));
+        store
+            .save_device_button_mappings(cast_id, chromecast, false)
+            .unwrap();
+        let legacy_after_cast = store.load_button_mappings().unwrap();
+        assert!(legacy_after_cast
+            .focus_profiles
+            .contains_key("xiaomi-synced"));
+        assert!(!legacy_after_cast
+            .actions
+            .contains_key(&sayall_windows::raw_input::RemoteButton::Youtube));
 
         let _ = std::fs::remove_dir_all(base);
     }
 
+    /// 旧版单遥控器用户升级：schema 8 的 selected_remote_id 迁移成设备列表与
+    /// 活动设备；旧的全局 button-mappings.json 自动继承为第一支设备的映射；
+    /// 升级后保存继续回写全局 legacy 文件，降级回旧版不丢配置。
+    #[cfg(windows)]
     #[test]
-    fn chromecast_personalized_export_uses_active_profile_and_import_keeps_xiaomi() {
-        let suffix = format!("{}-{}", std::process::id(), line!());
-        let base = std::env::temp_dir().join(format!("sayall-test-cast-config-{suffix}"));
+    fn legacy_single_remote_upgrade_inherits_mapping_and_syncs_legacy() {
+        use sayall_windows::send_input::{ButtonAction, ButtonActions};
+
+        let base = std::env::temp_dir().join(format!(
+            "sayall-test-legacy-upgrade-{}-{}",
+            std::process::id(),
+            line!()
+        ));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
-        let path = base.join("settings.json");
+        let settings_path = base.join("settings.json");
+        let store = SettingsStore::new(settings_path.clone());
+        let xiaomi_id = "BluetoothLE#BluetoothLE44:0f:b4:06:b6:74-c0:5d:39:c2:d9:db";
+        let cast_id = "BluetoothLE#BluetoothLE44:0f:b4:06:b6:74-47:54:51:45:a8:2a";
+
+        // 旧版配置：只有 selected_remote_id（schema 8）；旧全局映射带自定义动作。
+        std::fs::write(
+            &settings_path,
+            format!(
+                r#"{{"schema_version":8,"selected_remote_id":"{xiaomi_id}","gain_db":0.0,"voice_trigger_mode":"hold"}}"#
+            ),
+        )
+        .unwrap();
+        let escape_shortcut = |key: KeyCode| ButtonAction::Shortcut {
+            chord: KeyChord { keys: vec![key] },
+        };
+        let mut legacy = ButtonMappings::default();
+        legacy.actions.insert(
+            sayall_windows::raw_input::RemoteButton::Home,
+            ButtonActions {
+                single: escape_shortcut(KeyCode::Escape),
+                ..ButtonActions::default()
+            },
+        );
+        legacy
+            .focus_profiles
+            .insert("old-profile".to_owned(), Default::default());
+        store.save_button_mappings(legacy.clone()).unwrap();
+
+        let migrated = store.load().unwrap();
+        assert_eq!(migrated.selected_remote_id.as_deref(), Some(xiaomi_id));
+        assert_eq!(migrated.remote_devices, vec![xiaomi_id.to_owned()]);
+        assert_eq!(migrated.active_remote_id.as_deref(), Some(xiaomi_id));
+        assert_eq!(
+            migrated.schema_version,
+            AppSettings::default().schema_version
+        );
+
+        store.ensure_remote_mapping_for_device(xiaomi_id).unwrap();
+        let inherited = store.load_device_button_mappings(xiaomi_id).unwrap();
+        assert_eq!(
+            inherited
+                .actions
+                .get(&sayall_windows::raw_input::RemoteButton::Home)
+                .unwrap()
+                .single,
+            ButtonAction::Shortcut {
+                chord: KeyChord {
+                    keys: vec![KeyCode::Escape]
+                }
+            }
+        );
+        assert!(inherited.focus_profiles.contains_key("old-profile"));
+
+        // 升级后修改并保存（非 Chromecast）：设备条目与旧全局文件一起更新。
+        let mut updated = inherited;
+        updated.actions.insert(
+            sayall_windows::raw_input::RemoteButton::Menu,
+            ButtonActions {
+                single: escape_shortcut(KeyCode::Tab),
+                ..ButtonActions::default()
+            },
+        );
+        store
+            .save_device_button_mappings(xiaomi_id, updated.clone(), true)
+            .unwrap();
+        let legacy_after = store.load_button_mappings().unwrap();
+        assert!(legacy_after
+            .actions
+            .contains_key(&sayall_windows::raw_input::RemoteButton::Menu));
+        assert_eq!(
+            legacy_after
+                .actions
+                .get(&sayall_windows::raw_input::RemoteButton::Menu)
+                .unwrap()
+                .single,
+            ButtonAction::Shortcut {
+                chord: KeyChord {
+                    keys: vec![KeyCode::Tab]
+                }
+            }
+        );
+        let device_after = store.load_device_button_mappings(xiaomi_id).unwrap();
+        assert!(device_after
+            .actions
+            .contains_key(&sayall_windows::raw_input::RemoteButton::Menu));
+
+        // Chromecast 保存不回写旧版全局文件，旧版降级仍读到小米最新映射。
+        let mut chromecast = ButtonMappings::default();
+        chromecast.actions.insert(
+            sayall_windows::raw_input::RemoteButton::Youtube,
+            ButtonActions {
+                single: escape_shortcut(KeyCode::Escape),
+                ..ButtonActions::default()
+            },
+        );
+        store
+            .save_device_button_mappings(cast_id, chromecast, false)
+            .unwrap();
+        let legacy_after_cast = store.load_button_mappings().unwrap();
+        assert!(legacy_after_cast
+            .actions
+            .contains_key(&sayall_windows::raw_input::RemoteButton::Menu));
+        assert!(!legacy_after_cast
+            .actions
+            .contains_key(&sayall_windows::raw_input::RemoteButton::Youtube));
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn device_personalized_export_uses_active_profile_and_import_keeps_other_remote() {
+        let suffix = format!("{}-{}", std::process::id(), line!());
+        let base = std::env::temp_dir().join(format!("sayall-test-device-config-{suffix}"));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
         let export_path = base.join("export.json");
-        let store = SettingsStore::new(path.clone());
-        let chromecast_path = store.chromecast_button_mappings_path();
-        let xiaomi_path = store.button_mappings_path();
-        let _ = std::fs::remove_file(&chromecast_path);
-        let _ = std::fs::remove_file(&xiaomi_path);
+        let store = SettingsStore::new(base.join("settings.json"));
+        let xiaomi_id = "BluetoothLE#BluetoothLE44:0f:b4:06:b6:74-c0:5d:39:c2:d9:db";
+        let cast_id = "BluetoothLE#BluetoothLE44:0f:b4:06:b6:74-47:54:51:45:a8:2a";
 
         let mut xiaomi = ButtonMappings::default();
         xiaomi
@@ -2520,19 +3395,15 @@ mod tests {
                 ..Default::default()
             },
         );
-        store.save_button_mappings(xiaomi).unwrap();
         store
-            .save_button_mappings_for_model(
-                sayall_windows::RemoteModel::Chromecast,
-                chromecast.clone(),
-            )
+            .save_device_button_mappings(xiaomi_id, xiaomi, true)
+            .unwrap();
+        store
+            .save_device_button_mappings(cast_id, chromecast.clone(), false)
             .unwrap();
 
         store
-            .export_personalized_configuration_for_model(
-                &export_path,
-                sayall_windows::RemoteModel::Chromecast,
-            )
+            .export_personalized_configuration_for_device(&export_path, Some(cast_id))
             .unwrap();
         let exported: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&export_path).unwrap()).unwrap();
@@ -2543,23 +3414,17 @@ mod tests {
         assert!(exported["buttonMappings"]["actions"].get("back").is_none());
 
         store
-            .save_button_mappings_for_model(
-                sayall_windows::RemoteModel::Chromecast,
-                ButtonMappings::default(),
-            )
+            .replace_device_button_mappings(cast_id, ButtonMappings::default(), false)
             .unwrap();
         assert!(matches!(
             store
-                .import_personalized_configuration_for_model(
-                    &export_path,
-                    sayall_windows::RemoteModel::Chromecast,
-                )
+                .import_personalized_configuration_for_device(&export_path, Some(cast_id), false)
                 .unwrap(),
             PersonalizedImportResult::Imported(_)
         ));
         assert_eq!(
             store
-                .load_button_mappings_for_model(sayall_windows::RemoteModel::Chromecast)
+                .load_device_button_mappings(cast_id)
                 .unwrap()
                 .actions
                 .get(&sayall_windows::raw_input::RemoteButton::Youtube)
@@ -2571,11 +3436,203 @@ mod tests {
                 .unwrap()
                 .single
         );
-        let xiaomi_after = store.load_button_mappings().unwrap();
+        let xiaomi_after = store.load_device_button_mappings(xiaomi_id).unwrap();
         assert!(xiaomi_after.focus_profiles.contains_key("xiaomi-profile"));
         assert!(!xiaomi_after
             .actions
             .contains_key(&sayall_windows::raw_input::RemoteButton::Youtube));
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn multi_remote_personalized_export_restores_all_devices_and_keeps_local_extras() {
+        use sayall_windows::raw_input::RemoteButton;
+        use sayall_windows::send_input::{ButtonAction, ButtonActions, KeyChord, KeyCode};
+
+        let suffix = format!("{}-{}", std::process::id(), line!());
+        let base = std::env::temp_dir().join(format!("sayall-test-multi-config-{suffix}"));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let export_path = base.join("export.json");
+        let store = SettingsStore::new(base.join("settings.json"));
+        let xiaomi_id = "BluetoothLE#BluetoothLE44:0f:b4:06:b6:74-c0:5d:39:c2:d9:db";
+        let cast_id = "BluetoothLE#BluetoothLE44:0f:b4:06:b6:74-47:54:51:45:a8:2a";
+        let extra_id = "BluetoothLE#BluetoothLE44:0f:b4:06:b6:74-e8:55:40:b1:b7:6b";
+
+        let mut xiaomi = ButtonMappings::default();
+        xiaomi.actions.insert(
+            RemoteButton::Menu,
+            ButtonActions {
+                single: ButtonAction::Shortcut {
+                    chord: KeyChord {
+                        keys: vec![KeyCode::Tab],
+                    },
+                },
+                ..ButtonActions::default()
+            },
+        );
+        let mut chromecast = ButtonMappings::default();
+        chromecast.actions.insert(
+            RemoteButton::Youtube,
+            ButtonActions {
+                single: ButtonAction::Shortcut {
+                    chord: KeyChord {
+                        keys: vec![KeyCode::Escape],
+                    },
+                },
+                ..ButtonActions::default()
+            },
+        );
+        let mut extra = ButtonMappings::default();
+        extra.actions.insert(
+            RemoteButton::Back,
+            ButtonActions {
+                single: ButtonAction::Shortcut {
+                    chord: KeyChord {
+                        keys: vec![KeyCode::Backspace],
+                    },
+                },
+                ..ButtonActions::default()
+            },
+        );
+        store
+            .save_device_button_mappings(xiaomi_id, xiaomi.clone(), true)
+            .unwrap();
+        store
+            .save_device_button_mappings(cast_id, chromecast.clone(), false)
+            .unwrap();
+        store
+            .export_personalized_configuration_for_device(&export_path, Some(cast_id))
+            .unwrap();
+        let exported: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&export_path).unwrap()).unwrap();
+        assert_eq!(exported["formatVersion"], 1);
+        assert!(exported["buttonMappings"]["actions"]
+            .get("youtube")
+            .is_some());
+        assert!(exported["deviceButtonMappings"]
+            .get("c05d39c2d9db")
+            .is_some());
+        assert!(exported["deviceButtonMappings"]
+            .get("47545145a82a")
+            .is_some());
+        // 旧版 Windows 忽略未知字段后仍能从顶层 buttonMappings 导入当前设备映射。
+        let mut old_client_view = exported.clone();
+        old_client_view
+            .as_object_mut()
+            .unwrap()
+            .remove("deviceButtonMappings");
+        assert!(matches!(
+            crate::personalized_configuration::parse_import(old_client_view.to_string().as_bytes())
+                .unwrap()
+                .mappings,
+            ImportedMappings::Legacy(_)
+        ));
+
+        // 模拟换机/覆盖：清空两台已导出设备，并保留本机额外的第三台设备。
+        store
+            .replace_device_button_mappings(xiaomi_id, ButtonMappings::default(), false)
+            .unwrap();
+        store
+            .replace_device_button_mappings(cast_id, ButtonMappings::default(), false)
+            .unwrap();
+        store
+            .save_device_button_mappings(extra_id, extra.clone(), false)
+            .unwrap();
+        let PersonalizedImportResult::Imported(outcome) = store
+            .import_personalized_configuration_for_device(&export_path, Some(cast_id), false)
+            .unwrap()
+        else {
+            panic!("新格式多设备配置必须可导入");
+        };
+        assert_eq!(outcome.button_mappings.actions, chromecast.actions);
+        assert_eq!(
+            store
+                .load_device_button_mappings(xiaomi_id)
+                .unwrap()
+                .actions,
+            xiaomi.actions
+        );
+        assert_eq!(
+            store.load_device_button_mappings(cast_id).unwrap().actions,
+            chromecast.actions
+        );
+        assert_eq!(
+            store.load_device_button_mappings(extra_id).unwrap().actions,
+            extra.actions
+        );
+        // Chromecast 导入不覆盖全局 legacy（仍是小米的映射）。
+        assert_eq!(
+            store.load_button_mappings().unwrap().actions,
+            xiaomi.actions
+        );
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn old_personalized_file_without_device_map_still_imports_to_active_remote() {
+        use sayall_windows::raw_input::RemoteButton;
+        use sayall_windows::send_input::{ButtonAction, ButtonActions, KeyChord, KeyCode};
+
+        let suffix = format!("{}-{}", std::process::id(), line!());
+        let base = std::env::temp_dir().join(format!("sayall-test-old-config-{suffix}"));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let import_path = base.join("old-export.json");
+        let store = SettingsStore::new(base.join("settings.json"));
+        let xiaomi_id = "BluetoothLE#BluetoothLE44:0f:b4:06:b6:74-c0:5d:39:c2:d9:db";
+        let cast_id = "BluetoothLE#BluetoothLE44:0f:b4:06:b6:74-47:54:51:45:a8:2a";
+
+        let mut xiaomi = ButtonMappings::default();
+        xiaomi.actions.insert(
+            RemoteButton::Back,
+            ButtonActions {
+                single: ButtonAction::Shortcut {
+                    chord: KeyChord {
+                        keys: vec![KeyCode::Escape],
+                    },
+                },
+                ..ButtonActions::default()
+            },
+        );
+        store
+            .save_device_button_mappings(xiaomi_id, xiaomi.clone(), true)
+            .unwrap();
+        let imported_old = ButtonMappings::default();
+        std::fs::write(
+            &import_path,
+            serde_json::to_string(&serde_json::json!({
+                "formatVersion": 1,
+                "buttonMappings": imported_old,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let PersonalizedImportResult::Imported(outcome) = store
+            .import_personalized_configuration_for_device(&import_path, Some(cast_id), false)
+            .unwrap()
+        else {
+            panic!("旧版单映射文件必须可导入");
+        };
+        assert!(outcome.button_mappings.actions.is_empty());
+        assert!(store
+            .load_device_button_mappings(cast_id)
+            .unwrap()
+            .actions
+            .is_empty());
+        assert_eq!(
+            store
+                .load_device_button_mappings(xiaomi_id)
+                .unwrap()
+                .actions,
+            xiaomi.actions,
+            "旧版文件只作用于当前活动设备，不覆盖其他遥控器"
+        );
 
         let _ = std::fs::remove_dir_all(base);
     }
@@ -2703,6 +3760,31 @@ mod tests {
         assert_eq!(
             store.load_chromecast_voice_mode().unwrap(),
             ChromecastVoiceMode::Toggle
+        );
+        // 按设备独立保存：A 设 hold 不影响未配置的 B（回落全局 toggle）。
+        store
+            .save_chromecast_voice_mode_for(Some("aaaaaaaa"), ChromecastVoiceMode::Hold)
+            .unwrap();
+        assert_eq!(
+            store
+                .load_chromecast_voice_mode_for(Some("AAAAAAAA"))
+                .unwrap(),
+            ChromecastVoiceMode::Hold
+        );
+        assert_eq!(
+            store
+                .load_chromecast_voice_mode_for(Some("bbbbbbbb"))
+                .unwrap(),
+            ChromecastVoiceMode::Toggle
+        );
+        store
+            .save_chromecast_voice_mode_for(Some("bbbbbbbb"), ChromecastVoiceMode::Toggle)
+            .unwrap();
+        assert_eq!(
+            store
+                .load_chromecast_voice_mode_for(Some("aaaaaaaa"))
+                .unwrap(),
+            ChromecastVoiceMode::Hold
         );
 
         let _ = std::fs::remove_file(path);

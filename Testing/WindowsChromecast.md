@@ -78,3 +78,46 @@
 - **低灵敏度麦克风增益**：FW 26.0 新批次原始底噪约 -50 dBFS（旧款 A3 热麦约 -20 dBFS 且带 33 Hz 嗡声，首帧 rms 约 4000–7700，新批次首帧约 260）；同一 12 dB 用户增益下电平过低（实测 `voice_level peak -29 / rms -48 dBFS`，语音工具几乎收不到）。A3 240B 帧按首帧原始 rms <1500 判为低灵敏度批次，使用 `用户增益 +12 dB` 并封顶 24 dB（当前 12 dB 设置实际 24 dB）；旧款热麦保持用户增益不变。
 - **自动化 `passed`**：`cargo fmt --all -- --check`；`cargo test -p sayall-core -p sayall-bth-etw-collector -p sayall-windows --lib`（`sayall-core` 121、collector 12、`sayall-windows` 913 passed / 26 ignored）、`cargo check --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation`；新增 `decodes_single_byte_a3_fw26_short_reports`、`tracker_handles_single_byte_press_release_pairs`、`cast_notification_classification_handles_short_reports_and_atvv_ambiguity`、`a3_quiet_fw26_frames_boost_but_hot_microphone_keeps_user_gain` 与采集器 1 字节路由用例。真机 ETW payload 抓包 `passed`；同一套 Chromecast 修正在 2.0.23 本地包（基于多遥控器基底）真机确认按键与语音出字正常；本分支独立本地包与旧款 A0 / RC001 / RC003 真机回归 `deferred`。
 
+
+## 旧款 A3 语音稀疏/收尾多按（2027-01-02，2.0.45 → 2.0.46 真机与探针定位）
+
+- **症状**：旧款 A3（热麦 240B 批次）语音 6~7 帧/秒（`voice_audio_rate degraded ~3000Hz`），说完整句不上屏；按一次后语音条不随松键收起，常需再补按；A0/新款 A3 正常。
+- **2.0.44 的旧判断已证伪**：当时把 6~7 帧/秒归因于物理流未按精确 id 关闭，并据此在 2.0.45 移除 240B 物理关闭豁免；2.0.45 真机日志显示精确 `MIC_CLOSE(stream=0x21/0x36)` 已发送成功，旧款 A3 仍 `rate_hz=3087/3111`。精确 `MIC_CLOSE` 仍保留（对齐 Mac 状态机、避免收尾多按），但不是帧率根因。
+- **决定性 A/B（2.0.45 诊断包，应用内合成开流，不按实体键）**：
+  - 旧款 A3 在 `05:06:15.274` 开流；前约 0.4 秒连接参数仍是默认 `10/79/1000`，音频泵 `position_ms=170`（经过 183ms，接近满速）；`05:06:15.669` Windows 发出实际参数变更事件 `conn_params source=changed interval=12 latency=0 timeout=200 dev=6785aab5` 后，随后每秒 `position_ms` 仅增加 180~210ms（约 6.6 帧/秒）。全程 69 回调/9.6s、`rate_hz=3447`。
+  - 同包同流程 A0（`03ffc2f0`）439 回调 / 9.65s、`rate_hz=14527` 满速；新款 A3（`946345d5`）在默认参数 `16/10/1000` 下探针 255 回调 / 7.9s 满速；旧款 A3 默认参数探针 233~266 回调 / 8s 满速。
+  - 独立探针排除：四台遥控器同时在线且全部 `12/0/200`、150 秒空闲订阅、GET_CAPS、电量/型号读取均不导致掉速；只有应用持久的 ThroughputOptimized 偏好实际落地后旧款 A3 掉速。
+- **根因**：Windows 把连接建立时申请的 `ThroughputOptimized` 实际应用为 `12/0/200`（15ms / latency 0）后，旧款 A3 固件把音频通知压到约 6.6 帧/秒；新款 A3/A0 不受影响。Mac 端（CoreBluetooth）从不请求该偏好，默认参数即可满速；Windows 此前对所有遥控器统一请求该参数。
+- **修复**：Chromecast 保持设备默认连接参数（日志 `conn_params phase=skipped reason=policy_managed`），避免旧款 A3 在 `12/0/200` 下掉到约 6.6 帧/秒；小米 RC001/RC003 由跨设备策略常驻持有 `ThroughputOptimized`（`RemoteThroughputPolicy`），仅在任一 Chromecast 语音（物理按下到停流）期间释放、结束后立即重新申请，避免常驻 `12/0/200` 与 Chromecast 语音同时抢适配器调度（详情与探针证据见 `WindowsBluetoothMouseCoexistence.md`）。`chromecast_voice` 状态机与物理流精确关闭逻辑不变。
+
+## 新款 A3 结束语音条偶尔要按多次（2027-01-02，2.0.49 真机日志）
+
+- **现象**：新款 A3 结束语音输入时偶尔按一次语音键停不掉语音条，需要再按。2.0.49 日志两次（08:20:30、08:22:08~12）：停止按压后远端音频立即停止，但 `AUDIO_STOP(00 02)` 通知未收到（`voice_session action=abort reason=audio_stall ... note=stop_not_received`），旧 8 秒看门狗才收尾；期间 `DuplicatePhysical` 分支还会重置 `last_voice_audio_at`，反复按会继续延长语音条。
+- **对照参考实现（2027-01-02）**：
+  - Mac 端 SayAll（`ChromecastAudioClient` / `BridgeAppModel`）与 Remote Buddy 都在「音频排空完成后」才松开按住说话快捷键，Remote Buddy 还在松键前追加约 160ms 尾静音，避免说完立刻结束时输入法截尾或改走剪贴板。
+  - Remote Buddy 的音频静默看门狗默认 **2 秒**（Mac/Windows 同值）；触发后走正常停流（发送 MIC_CLOSE、结束会话），不是失败式中止；其 G9N9N/A3 智能切换模式在第二次按下 `AUDIO_START(0x03)` 时直接进入关闭流程，不依赖 `AUDIO_STOP`。
+  - Mac 端与 Remote Buddy 均不申请 Windows 的 `ThroughputOptimized` 连接参数，因此没有 Windows 专属的四链路抢占问题；Windows 仍由 `RemoteThroughputPolicy` 处理。
+- **修复**：
+  - `voice_audio_stall_timeout` 按模型分流：Chromecast 进入流式后首帧前 1.8s、收到过音频后 1.0s 无音频即触发；**点按锁存等待期（`has_pending_latch`）宽限 2.0s**——2.0.50 真机旧款 A3 首按后约 1.3s 才收到锁存确认（`[04 03 02 56]`），1s 超时会在协商完成前误收尾，2s 宽限与 Remote Buddy 默认值一致；`DuplicatePhysical` 不再重置 `last_voice_audio_at`；小米/其他型号保持 8s 窗口。
+  - 静默超时不再走失败式 abort：`ChromecastVoiceRuntime::prepare_silence_stop` 合成合法物理松键，`handle_control(&[0x00, 0x02])` 走正常 Stop 收尾（精确关流、释放按键、回眸存档、正常 `voice_stopped`），对齐 Remote Buddy 的「看门狗触发正常停流」。
+  - `PipelineOutput::StreamStopped` 改为排空队列音频（并在停流前追加 160ms 尾静音）后才释放快捷键；日志顺序变为 `audio_session finish completed` 之后才 `chord_release`。
+  - 新增单测 `chromecast_stall_timeout_shortens_after_audio_starts`、`silence_stop_arms_normal_toggle_stop_without_physical_release`；真机复验 deferred。
+
+## 旧款 A3 按下即预写持久流试验结论（2027-01-02，2.0.52 真机失败并回退）
+
+- **试验**：慢链路 Chromecast 点按首次按下（`latency_events >= 60`，旧款 A3=79）立即预写 `MIC_OPEN(0C 01)`，其余路径不变。
+- **真机日志**：三次旧款 A3 语音均出现 `cast_voice action=preopen phase=written result=passed latency_events=79`；远端未回 `MIC_OPEN_ERROR`，也未提前授予宿主持续流；松键后仍经 3 次 `MIC_OPEN` 重试、约 1.1 秒才 `latch phase=granted`（与 2.0.51 相同），首字缺口未缩短。且 `atvv_audio_notify` 仅 72/82/55 回调（`voice_audio_rate degraded rate_hz=5154/5268/4904`，此前 2.0.51 同名流程为 `full rate_hz=12282+`），grant 后紧跟多个 `AUDIO_START`（如 stream 51→52→53）额外换流；三次均未上屏。
+- **结论**：旧款 A3 固件不采纳物理流进行中的 `MIC_OPEN` 预写，且该操作导致音频明显稀疏；`2.0.52` 的预写（`aa257005`）已由 `6a64065b` 回退，恢复 2.0.51 行为（2.0.53）。首字缺口仍为旧款 A3 固件/链路唤醒延迟，只能通过按住说话规避或等固件支持 On-request。
+- **同次真机旁证**：A0 语音 `atvv_audio_notify` 373 回调、`voice_audio_rate full rate_hz=14361`，结束后 `voice_clipboard_fallback outcome=skipped target=external reason=auto_paste_disabled`（外部输入法剪贴板收尾，按产品要求不自动粘贴）；新款 A3 两次掉线分别记录为 HCI `remote_user_terminated`（空闲约 11 分 46 秒后遥控器侧断开，之后不广播导致 3 次重连 `target_absent` 预算暂停）与 `connection_timeout`（手动连接 30 秒后超时，约 5 秒内自动重连成功），两者均未经过预写分支。
+
+## 旧款 A3 点按会话卡住/键盘被占用根因与修复（2027-01-02，2.0.53 日志 → 2.0.54）
+
+- **现象**：旧款 A3 点按一次后语音会话长期不结束，Vokie 的 `RightAlt+V` 持续被按下约 47–67 秒，键盘无法输入；期间新款 A3 / A0 / 小米语音都被 `other_remote_streaming` 拒绝，只能退出 App 清理释放快捷键。
+- **根因 1（并发 `MIC_OPEN` 造成多条持续流）**：旧款 A3 默认 `10/79/1000` 下 `MIC_OPEN` 响应实测约 0.8–1.1 秒，而 Windows 固定 0.4 秒重试，最多 3 次；多条 `MIC_OPEN` 被固件分别兑现成多条 `AUDIO_START`（如 stream 41 → 42，间隔约 25 ms）。第一条被当作宿主流确认；第二条 `04 03 02 <id>` 落在 `latch` 之后，被 `on_stream_start` 误判为第二次物理点按（`cast_voice action=second_tap phase=sustain`），生成不存在真实按键的假手势，并覆盖 `physical_stream_id`；后续 `0E` 续期与 `0D` 关流指向错误流，状态机错位，真实第二下按键可能被当成 `duplicate`，会话长期保持收音。
+- **根因 2（慢链路提前判失败）**：同一 0.4 秒超时导致旧款 A3 单次锁存经常连发 3 次 `MIC_OPEN` 后 `latch phase=failed reason=no_response`，用户反复补按；第三次终于锁存成功后，已进入持续流态，用户以为仍失败而等待/尝试其他遥控器，进一步放大卡住时间。
+- **修复**：
+  - 慢链路判定：仅当按下时连接参数 `latency_events >= 60`（旧款 A3=79；新款 A3=10、A0=49 不命中）时，`MIC_OPEN` 响应等待改为 1.5 秒（与 `HOST_STREAM_GRANT_WINDOW` 一致），避免在旧款 A3 响应到达前并发重发。快速设备仍保持原 0.4 秒重试节奏。
+  - 宿主流建立后 0.6 秒窗口内（`HOST_STREAM_REPLACEMENT_WINDOW`），同 `reason=0x03` 的额外 `AUDIO_START` 走 `try_replace_host_stream`：切换为最新宿主流、记录旧流待关，不生成第二次点按手势；停止/清理时把所有旧宿主流按精确 id 一并 `MIC_CLOSE`。
+  - 旧款 A3 保持点按开关模式（不改为只能按住说话）；`chromecast_voice_modes` 临时 scoped hold 试验撤销。
+- **自动化 `passed`**：`cargo fmt --all -- --check`；`cargo test -p sayall-windows --lib` 978 passed / 0 failed / 26 ignored（新增 `slow_link_latch_waits_longer_before_mic_open_retry`、`extra_host_stream_after_grant_replaces_host_stream_without_second_tap`、`extra_host_stream_outside_replacement_window_is_real_second_tap`、`slow_chromecast_latency_matches_only_old_a3_default_link`）；`cargo check -p sayall-windows-app --features runtime-simulation` passed。
+- **真机结果**：待 2.0.54 验证（旧款 A3 点按锁存只发一次 `MIC_OPEN`、`host_stream_replaced` 不再出现 `second_tap` 假手势；第二下点按能正常停流并释放快捷键；新款 A3 / A0 / 小米回归）。

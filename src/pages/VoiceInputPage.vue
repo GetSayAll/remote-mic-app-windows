@@ -15,7 +15,8 @@ import {
 import { t } from "../lib/i18n";
 import {
   normalizeVoiceAudioHealth,
-  shouldShowVoiceAudioDegraded,
+  resolveVoiceInputNotice,
+  toolJustStartedRunning,
   voiceAudioDegradedText,
 } from "../lib/voice-audio-health";
 import type {
@@ -73,6 +74,10 @@ const savingVoiceInputTool = ref(false);
 const isChromecastRemote = computed(
   () => props.runtime?.platform.connection.remoteModel === "chromecast",
 );
+/** 当前活动 Chromecast 的 BLE 地址 token：按设备独立读取/保存语音键模式。 */
+const activeRemoteToken = computed(
+  () => props.runtime?.platform.connection.remoteToken ?? null,
+);
 const chromecastVoiceMode = ref<ChromecastVoiceMode>("toggle");
 const savingChromecastVoiceMode = ref(false);
 const chromecastVoiceModeMessage = ref("");
@@ -85,7 +90,7 @@ const voiceTestPlaceholder = computed(() =>
 async function refreshChromecastVoiceMode(): Promise<void> {
   if (!isChromecastRemote.value) return;
   try {
-    chromecastVoiceMode.value = await getChromecastVoiceMode();
+    chromecastVoiceMode.value = await getChromecastVoiceMode(activeRemoteToken.value);
   } catch {
     // 读取失败保持当前显示（默认按一次说话）；下次打开或切换设备再同步。
   }
@@ -102,7 +107,7 @@ async function selectChromecastVoiceMode(mode: ChromecastVoiceMode): Promise<voi
   savingChromecastVoiceMode.value = true;
   chromecastVoiceModeMessage.value = "";
   try {
-    chromecastVoiceMode.value = await setChromecastVoiceMode(mode);
+    chromecastVoiceMode.value = await setChromecastVoiceMode(mode, activeRemoteToken.value);
   } catch (error) {
     chromecastVoiceModeMessage.value = actionErrorText("chromecast voice mode", error);
   } finally {
@@ -110,7 +115,7 @@ async function selectChromecastVoiceMode(mode: ChromecastVoiceMode): Promise<voi
   }
 }
 
-watch(isChromecastRemote, (active) => {
+watch([isChromecastRemote, activeRemoteToken], ([active]) => {
   chromecastVoiceModeMessage.value = "";
   if (active) void refreshChromecastVoiceMode();
 });
@@ -573,8 +578,6 @@ const checkingVoiceTools = computed(
   () => checkingVokie.value || checkingTypeless.value,
 );
 
-const step3Subtitle = computed(() => t("选择常用或自定义语音快捷键"));
-
 /** 第一次点「退出 Vokie / Typeless」：进入确认态，不结束任何进程。 */
 function requestQuitTool(tool: QuitTarget): void {
   quitTarget.value = tool;
@@ -890,37 +893,46 @@ const headerSubtitle = computed(() => {
   return t("开口即文字：按住说，松开停，让表达快一步");
 });
 
-const step4Subtitle = computed(() => t("完成语音工具内设置"));
+const shortcutsSubtitle = computed(() => t("选择常用或自定义的语音快捷键"));
 
-const step2Subtitle = computed(() => {
-  if (voiceInputTool.value === "vokie") return t("下载安装后打开 Vokie");
-  if (voiceInputTool.value === "typeless") return t("下载安装后打开 Typeless");
-  return t("下载安装后切换语音输入法");
-});
+const conflictAvoidNote = computed(() =>
+  t("避免冲突：{conflict}", {
+    conflict:
+      voiceInputTool.value === "vokie" || voiceInputTool.value === "typeless"
+        ? t("多个语音工具不要设同一个快捷键。")
+        : t("多个输入法不要设同一个快捷键，否则可能被抢走。"),
+  }),
+);
 
-const step2Tips = computed<Array<{ title: string; text: string }>>(() => {
+const downloadHint = computed(() => {
   if (voiceInputTool.value === "vokie" || voiceInputTool.value === "typeless") {
-    const tips: Array<{ title: string; text: string }> = [];
-    if (selectedToolInstalled.value !== true) {
-      tips.push({
-        title: t("下载安装"),
-        text: t("下载并安装你喜欢的语音输入工具，装好后打开它。"),
-      });
-    }
-    tips.push({
-      title: t("避免冲突"),
-      text: t("多个语音工具不要设同一个快捷键。"),
-    });
-    return tips;
+    return selectedToolInstalled.value !== true
+      ? t("下载并安装你喜欢的语音输入工具，装好后打开它。")
+      : "";
   }
-  return [
-    {
-      title: t("下载安装"),
-      text: t("下载并安装你喜欢的语音输入工具，装好后切换到该输入法。"),
-    },
-    { title: t("避免冲突"), text: t("多个输入法不要设同一个快捷键，否则可能被抢走。") },
-  ];
+  return t("下载并安装你喜欢的语音输入工具，装好后切换到该输入法。");
 });
+
+const toolCardDisabled = computed(
+  () => voiceSessionLocked.value || savingVoiceInputTool.value || savingVoiceHotkey.value,
+);
+
+function toolCardBadge(
+  tool: VoiceInputTool,
+): { label: string; tone: "ok" | "danger" | "neutral" } | null {
+  if (!isAppTool(tool)) return null;
+  const installed = appToolInstalled(tool);
+  if (installed === null) return null;
+  if (installed === false) return { label: t("未安装"), tone: "neutral" };
+  const running = appToolRunning(tool);
+  if (running === true) return { label: t("已打开"), tone: "ok" };
+  if (running === false) return { label: t("未打开"), tone: "danger" };
+  return null;
+}
+
+function toolCardWebsiteVisible(tool: VoiceInputTool): boolean {
+  return isAppTool(tool) && voiceInputTool.value === tool && appToolInstalled(tool) === true;
+}
 
 function stepSegments(step: string): Array<{ text: string; bold: boolean }> {
   return step
@@ -933,20 +945,20 @@ const setupSteps = computed<string[]>(() => {
   const tool = voiceInputTool.value;
   if (tool === "vokie") {
     return [
-      t("**快捷键一致**：Vokie 的语音快捷键要与第 3 步一致"),
+      t("**快捷键一致**：Vokie 的语音快捷键要与第 2 步一致"),
       t("**设置麦克风**：在 Vokie 里选 **CABLE Output**"),
       t("**按住说话**：Vokie 保持按住说话"),
     ];
   }
   if (tool === "typeless") {
     return [
-      t("**快捷键一致**：将 Typeless 的「语音输入」快捷键改为与第 3 步一致"),
+      t("**快捷键一致**：将 Typeless 的「语音输入」快捷键改为与第 2 步一致"),
       t("**设置麦克风**：在 Typeless 里选 **CABLE Output**"),
       t("**保持运行**：Typeless 运行时才能响应语音键"),
     ];
   }
   return [
-    t("**快捷键一致**：语音工具的快捷键要与第 3 步一致"),
+    t("**快捷键一致**：语音工具的快捷键要与第 2 步一致"),
     t("**设置麦克风**：在语音工具里把麦克风选为 **CABLE Output**"),
     t("**输入法设置**：在输入法设置里打开「全局快捷键」或「全局唤起语音」"),
   ];
@@ -977,14 +989,39 @@ watch(
     }
   },
 );
-const voiceAudioDegradedNote = computed(() => {
-  if (voiceAudioDegradedDismissed.value) {
+watch(
+  () => [selectedAppTool.value, selectedToolRunning.value] as const,
+  ([tool, running], [previousTool, previousRunning]) => {
+    if (toolJustStartedRunning(previousTool, previousRunning, tool, running)) {
+      // 工具刚启动：之前的 degraded 是旧会话留下的，等下一次语音结束再提示。
+      voiceAudioDegradedDismissed.value = true;
+    }
+  },
+);
+const voiceInputNotice = computed(() =>
+  resolveVoiceInputNotice({
+    health: normalizeVoiceAudioHealth(
+      props.runtime?.platform.connection.voiceAudioHealth ?? "unknown",
+    ),
+    audioDismissed: voiceAudioDegradedDismissed.value,
+    selectedAppTool: selectedAppTool.value,
+    toolInstalled: selectedToolInstalled.value,
+    toolRunning: selectedToolRunning.value,
+  }),
+);
+const voiceAudioDegradedNote = computed(() =>
+  voiceInputNotice.value === "audio_degraded" ? voiceAudioDegradedText() : null,
+);
+const voiceToolNotRunningTitle = computed(() =>
+  selectedAppTool.value === "vokie" ? t("Vokie 没有运行") : t("Typeless 没有运行"),
+);
+const voiceToolNotRunningNote = computed(() => {
+  if (voiceInputNotice.value !== "tool_not_running") {
     return null;
   }
-  const health = props.runtime?.platform.connection.voiceAudioHealth ?? "unknown";
-  return shouldShowVoiceAudioDegraded(normalizeVoiceAudioHealth(health))
-    ? voiceAudioDegradedText()
-    : null;
+  return selectedAppTool.value === "vokie"
+    ? t("按住遥控器语音键不会唤起它。打开 Vokie 后再试。")
+    : t("打开 Typeless 后再试。");
 });
 function dismissVoiceAudioDegradedNote(): void {
   voiceAudioDegradedDismissed.value = true;
@@ -1090,7 +1127,15 @@ onUnmounted(() => {
 
     <article class="card setup-card voice-guide-panel">
       <div
-        v-if="voiceAudioDegradedNote"
+        v-if="voiceToolNotRunningNote"
+        class="info-callout warning callout-small voice-audio-callout voice-tool-not-running-callout"
+        role="status"
+      >
+        <strong>{{ voiceToolNotRunningTitle }}</strong>
+        <p>{{ voiceToolNotRunningNote }}</p>
+      </div>
+      <div
+        v-else-if="voiceAudioDegradedNote"
         class="info-callout warning callout-small voice-audio-callout"
         role="status"
       >
@@ -1105,195 +1150,212 @@ onUnmounted(() => {
         </button>
       </div>
 
-      <section class="setup-step voice-step-tools" data-step="tools" aria-labelledby="voiceStepToolsTitle">
-        <div class="step-head">
-          <span class="step-index">1</span>
-          <div class="step-head-copy">
-            <strong id="voiceStepToolsTitle">{{ t("选择语音输入工具") }}</strong>
-          </div>
-        </div>
-        <div class="step-body">
-          <div class="tool-list">
-            <div v-for="card in TOOL_CARDS" :key="card.id" class="tool-card-shell">
-              <button
-                class="tool-card"
-                :class="{ selected: voiceInputTool === card.id }"
-                type="button"
-                :title="t(card.note)"
-                :disabled="voiceSessionLocked || savingVoiceInputTool || savingVoiceHotkey"
-                :aria-pressed="voiceInputTool === card.id"
-                @click="selectVoiceInputTool(card.id)"
-              >
-                <span class="radio" aria-hidden="true"></span>
-                <span class="tool-card-copy">
-                  <strong>{{ t(card.name) }}</strong>
-                </span>
-              </button>
+      <div class="voice-guide-columns">
+        <!-- 第 1 栏：① 选择语音输入工具 + 状态与提示 -->
+        <section
+          class="setup-step voice-step-tools"
+          data-step="tools"
+          aria-labelledby="voiceStepToolsTitle"
+        >
+          <div class="step-head">
+            <span class="step-index">1</span>
+            <div class="step-head-copy">
+              <strong id="voiceStepToolsTitle">{{ t("选择语音输入工具") }}</strong>
+              <p class="col-subtitle">{{ t("选择要用的语音工具") }}</p>
             </div>
           </div>
-        </div>
-      </section>
-
-      <section class="setup-step voice-step-tips" data-step="tips" aria-labelledby="voiceStepTipsTitle">
-        <div class="step-head">
-          <span class="step-index">2</span>
-          <div class="step-head-copy">
-            <strong id="voiceStepTipsTitle">{{ t("设置前的提示") }}</strong>
-            <p class="col-subtitle">{{ step2Subtitle }}</p>
-          </div>
-        </div>
-        <div class="step-body">
-          <template v-if="selectedToolStatusCardVisible && selectedAppTool">
-            <div v-if="selectedToolInstalled === false" class="voice-tool-status-card warn">
-              <div class="voice-tool-status-head">
-                <span class="tool-status-badge neutral">{{ t("未安装") }}</span>
-                <div class="voice-tool-status-actions">
-                  <button
-                    class="tool-website-link"
-                    type="button"
-                    @click="openToolWebsite(selectedAppTool)"
-                  >
-                    {{ t("官网") }}
-                  </button>
-                </div>
-              </div>
-              <strong class="voice-tool-status-title">
-                {{ t("「{tool}」未安装", { tool: toolName(selectedAppTool) }) }}
-              </strong>
-              <p>{{ t("请前往官网下载并安装「{tool}」", { tool: toolName(selectedAppTool) }) }}</p>
-              <p
-                v-if="selectedAppTool === 'vokie' ? vokieCheckMessage : typelessCheckMessage"
-                class="voice-tool-feedback"
-                :class="{
-                  'error-text':
-                    selectedAppTool === 'vokie' ? vokieCheckError : typelessCheckError,
-                }"
-              >
-                {{ selectedAppTool === "vokie" ? vokieCheckMessage : typelessCheckMessage }}
-              </p>
-              <div class="button-row">
-                <button
-                  class="primary-button"
-                  type="button"
-                  :disabled="
-                    selectedAppTool === 'vokie' ? openingVokiePage : openingTypelessPage
-                  "
-                  @click="openToolWebsite(selectedAppTool)"
+          <div class="step-body">
+            <div class="tool-list">
+              <div v-for="card in TOOL_CARDS" :key="card.id" class="tool-card-shell">
+                <div
+                  class="tool-card"
+                  :class="{ selected: voiceInputTool === card.id }"
+                  role="button"
+                  :aria-pressed="voiceInputTool === card.id"
+                  :aria-disabled="toolCardDisabled ? 'true' : undefined"
+                  :tabindex="toolCardDisabled ? undefined : 0"
+                  :title="t(card.note)"
+                  @click="selectVoiceInputTool(card.id)"
+                  @keydown.enter.prevent="selectVoiceInputTool(card.id)"
+                  @keydown.space.prevent="selectVoiceInputTool(card.id)"
                 >
-                  {{ t("前往下载") }}
-                </button>
-              </div>
-            </div>
-            <div v-else class="voice-tool-status-card">
-              <div class="voice-tool-status-head">
-                <span class="tool-status-badge ok">
-                  {{ selectedToolRunning ? t("已打开") : t("已安装") }}
-                </span>
-                <div class="voice-tool-status-actions">
-                  <button
-                    class="tool-website-link"
-                    type="button"
-                    @click="openToolWebsite(selectedAppTool)"
-                  >
-                    {{ t("官网") }}
-                  </button>
-                  <button
-                    class="voice-tool-recheck-button"
-                    type="button"
-                    :disabled="checkingVoiceTools"
-                    @click="refreshVoiceToolDetection"
-                  >
-                    {{ checkingVoiceTools ? t("检测中…") : t("重新检查") }}
-                  </button>
-                  <button
-                    v-if="!selectedToolRunning"
-                    class="voice-tool-open-button warning"
-                    type="button"
-                    :disabled="
-                      voiceSessionLocked ||
-                      (selectedAppTool === 'vokie' ? launchingVokie : launchingTypeless)
-                    "
-                    @click="selectedAppTool === 'vokie' ? launchVokieApp() : launchTypelessApp()"
-                  >
-                    {{
-                      selectedAppTool === "vokie"
-                        ? launchingVokie
-                          ? t("正在打开…")
-                          : t("打开 Vokie")
-                        : launchingTypeless
-                          ? t("正在打开…")
-                          : t("打开 Typeless")
-                    }}
-                  </button>
-                  <button
-                    v-else
-                    class="voice-tool-open-button"
-                    type="button"
-                    :disabled="voiceSessionLocked || quittingTool === selectedAppTool"
-                    @click="requestQuitTool(selectedAppTool)"
-                  >
-                    {{
-                      quittingTool === selectedAppTool
-                        ? t("正在退出 {tool}…", { tool: toolName(selectedAppTool) })
-                        : t("退出 {tool}", { tool: toolName(selectedAppTool) })
-                    }}
-                  </button>
+                  <span class="radio" aria-hidden="true"></span>
+                  <span class="tool-card-copy">
+                    <span class="tool-card-top">
+                      <strong>{{ t(card.name) }}</strong>
+                      <button
+                        v-if="toolCardWebsiteVisible(card.id)"
+                        class="tool-website-link"
+                        type="button"
+                        @click.stop="openToolWebsite(card.id)"
+                      >
+                        {{ t("官网") }}
+                      </button>
+                      <span
+                        v-if="toolCardBadge(card.id)"
+                        class="tool-status-badge"
+                        :class="toolCardBadge(card.id)!.tone"
+                      >
+                        {{ toolCardBadge(card.id)!.label }}
+                      </span>
+                    </span>
+                    <span class="tool-card-desc">{{ t(card.note) }}</span>
+                  </span>
                 </div>
               </div>
-              <p v-if="!selectedToolRunning">
-                {{ t("使用时先打开 {tool}", { tool: toolName(selectedAppTool) }) }}
-              </p>
-              <p
-                v-if="selectedAppTool === 'vokie' ? vokieCheckMessage : typelessCheckMessage"
-                class="voice-tool-feedback"
-                :class="{
-                  'error-text':
-                    selectedAppTool === 'vokie' ? vokieCheckError : typelessCheckError,
-                }"
-              >
-                {{ selectedAppTool === "vokie" ? vokieCheckMessage : typelessCheckMessage }}
-              </p>
-              <template v-if="selectedToolRunning && quitTarget === selectedAppTool">
-                <p>
-                  {{
-                    t("退出 {tool} 会立即结束它，未保存的内容可能丢失。", {
-                      tool: toolName(selectedAppTool),
-                    })
-                  }}
+            </div>
+            <p v-if="downloadHint" class="voice-download-hint">{{ downloadHint }}</p>
+
+            <template v-if="selectedToolStatusCardVisible && selectedAppTool">
+              <div v-if="selectedToolInstalled === false" class="voice-tool-status-card warn">
+                <div class="voice-tool-status-head">
+                  <span class="tool-status-badge neutral">{{ t("未安装") }}</span>
+                  <div class="voice-tool-status-actions">
+                    <button
+                      class="tool-website-link"
+                      type="button"
+                      @click="openToolWebsite(selectedAppTool)"
+                    >
+                      {{ t("官网") }}
+                    </button>
+                  </div>
+                </div>
+                <strong class="voice-tool-status-title">
+                  {{ t("「{tool}」未安装", { tool: toolName(selectedAppTool) }) }}
+                </strong>
+                <p>{{ t("请前往官网下载并安装「{tool}」", { tool: toolName(selectedAppTool) }) }}</p>
+                <p
+                  v-if="selectedAppTool === 'vokie' ? vokieCheckMessage : typelessCheckMessage"
+                  class="voice-tool-feedback"
+                  :class="{
+                    'error-text':
+                      selectedAppTool === 'vokie' ? vokieCheckError : typelessCheckError,
+                  }"
+                >
+                  {{ selectedAppTool === "vokie" ? vokieCheckMessage : typelessCheckMessage }}
                 </p>
                 <div class="button-row">
                   <button
-                    class="danger-button"
+                    class="primary-button"
                     type="button"
-                    :disabled="quittingTool === selectedAppTool"
-                    @click="confirmQuitTool(selectedAppTool)"
+                    :disabled="
+                      selectedAppTool === 'vokie' ? openingVokiePage : openingTypelessPage
+                    "
+                    @click="openToolWebsite(selectedAppTool)"
                   >
-                    {{
-                      quittingTool === selectedAppTool
-                        ? t("正在退出 {tool}…", { tool: toolName(selectedAppTool) })
-                        : t("确认退出")
-                    }}
-                  </button>
-                  <button
-                    class="secondary-button"
-                    type="button"
-                    :disabled="quittingTool === selectedAppTool"
-                    @click="cancelQuitTool"
-                  >
-                    {{ t("取消") }}
+                    {{ t("前往下载") }}
                   </button>
                 </div>
-              </template>
-              <p
-                v-if="quitNotice && quitNoticeTool === selectedAppTool"
-                class="voice-tool-feedback"
-                :class="quitNoticeError ? 'error-text' : 'muted'"
-              >
-                {{ quitNotice }}
-              </p>
-            </div>
-          </template>
-          <div v-if="voiceInputTool === 'typeless' && vokieRunning === true" class="info-callout warning callout-small voice-tool-conflict">
+              </div>
+              <div v-else class="voice-tool-status-card">
+                <div class="voice-tool-status-head">
+                  <span
+                    class="tool-status-badge"
+                    :class="selectedToolRunning ? 'ok' : 'danger'"
+                  >
+                    {{ selectedToolRunning ? t("已打开") : t("未打开") }}
+                  </span>
+                  <div class="voice-tool-status-actions">
+                    <button
+                      class="voice-tool-recheck-button"
+                      type="button"
+                      :disabled="checkingVoiceTools"
+                      @click="refreshVoiceToolDetection"
+                    >
+                      {{ checkingVoiceTools ? t("检测中…") : t("重新检查") }}
+                    </button>
+                    <button
+                      v-if="!selectedToolRunning"
+                      class="voice-tool-open-button warning"
+                      type="button"
+                      :disabled="
+                        voiceSessionLocked ||
+                        (selectedAppTool === 'vokie' ? launchingVokie : launchingTypeless)
+                      "
+                      @click="selectedAppTool === 'vokie' ? launchVokieApp() : launchTypelessApp()"
+                    >
+                      {{
+                        selectedAppTool === "vokie"
+                          ? launchingVokie
+                            ? t("正在打开…")
+                            : t("打开 Vokie")
+                          : launchingTypeless
+                            ? t("正在打开…")
+                            : t("打开 Typeless")
+                      }}
+                    </button>
+                    <button
+                      v-else
+                      class="voice-tool-open-button"
+                      type="button"
+                      :disabled="voiceSessionLocked || quittingTool === selectedAppTool"
+                      @click="requestQuitTool(selectedAppTool)"
+                    >
+                      {{
+                        quittingTool === selectedAppTool
+                          ? t("正在退出 {tool}…", { tool: toolName(selectedAppTool) })
+                          : t("退出 {tool}", { tool: toolName(selectedAppTool) })
+                      }}
+                    </button>
+                  </div>
+                </div>
+                <p v-if="!selectedToolRunning">
+                  {{ t("使用时先打开 {tool}", { tool: toolName(selectedAppTool) }) }}
+                </p>
+                <p
+                  v-if="selectedAppTool === 'vokie' ? vokieCheckMessage : typelessCheckMessage"
+                  class="voice-tool-feedback"
+                  :class="{
+                    'error-text':
+                      selectedAppTool === 'vokie' ? vokieCheckError : typelessCheckError,
+                  }"
+                >
+                  {{ selectedAppTool === "vokie" ? vokieCheckMessage : typelessCheckMessage }}
+                </p>
+                <template v-if="selectedToolRunning && quitTarget === selectedAppTool">
+                  <p>
+                    {{
+                      t("退出 {tool} 会立即结束它，未保存的内容可能丢失。", {
+                        tool: toolName(selectedAppTool),
+                      })
+                    }}
+                  </p>
+                  <div class="button-row">
+                    <button
+                      class="danger-button"
+                      type="button"
+                      :disabled="quittingTool === selectedAppTool"
+                      @click="confirmQuitTool(selectedAppTool)"
+                    >
+                      {{
+                        quittingTool === selectedAppTool
+                          ? t("正在退出 {tool}…", { tool: toolName(selectedAppTool) })
+                          : t("确认退出")
+                      }}
+                    </button>
+                    <button
+                      class="secondary-button"
+                      type="button"
+                      :disabled="quittingTool === selectedAppTool"
+                      @click="cancelQuitTool"
+                    >
+                      {{ t("取消") }}
+                    </button>
+                  </div>
+                </template>
+                <p
+                  v-if="quitNotice && quitNoticeTool === selectedAppTool"
+                  class="voice-tool-feedback"
+                  :class="quitNoticeError ? 'error-text' : 'muted'"
+                >
+                  {{ quitNotice }}
+                </p>
+              </div>
+            </template>
+            <div
+              v-if="voiceInputTool === 'typeless' && vokieRunning === true"
+              class="info-callout warning callout-small voice-tool-conflict"
+            >
               {{ t("Vokie 正在运行，会抢走 Typeless 的语音键。请先退出 Vokie。") }}
               <div class="button-row">
                 <template v-if="quitTarget === 'vokie'">
@@ -1341,31 +1403,28 @@ onUnmounted(() => {
                 {{ quitNotice }}
               </p>
             </div>
-          <div class="voice-other-tips voice-tips-panel">
-            <div v-for="(tip, index) in step2Tips" :key="tip.title" class="voice-tip-row">
-              <span class="voice-tip-dot" aria-hidden="true">{{ index + 1 }}</span>
-              <strong>{{ tip.title }}</strong>
-              <span class="voice-tip-text">{{ tip.text }}</span>
-            </div>
           </div>
-        </div>
-      </section>
+        </section>
 
-      <section class="setup-step voice-step-shortcuts" data-step="shortcuts" aria-labelledby="voiceStepShortcutsTitle">
-        <div class="step-head">
-          <span class="step-index">3</span>
-          <div class="step-head-copy">
-            <div class="step-head-title-line">
-              <strong id="voiceStepShortcutsTitle">{{ t("语音快捷键设置") }}</strong>
+        <div class="voice-guide-divider" aria-hidden="true"></div>
+
+        <!-- 第 2 栏：② 语音快捷键设置 -->
+        <section
+          class="setup-step voice-step-shortcuts"
+          data-step="shortcuts"
+          aria-labelledby="voiceStepShortcutsTitle"
+        >
+          <div class="step-head">
+            <span class="step-index">2</span>
+            <div class="step-head-copy">
+              <div class="step-head-title-line">
+                <strong id="voiceStepShortcutsTitle">{{ t("语音快捷键设置") }}</strong>
+              </div>
+              <p class="col-subtitle">{{ shortcutsSubtitle }}</p>
+              <p class="col-subtitle voice-avoid-conflict">{{ conflictAvoidNote }}</p>
             </div>
-            <p class="col-subtitle">{{ step3Subtitle }}</p>
           </div>
-        </div>
-        <div class="step-body">
-          <div
-            class="voice-step3-grid"
-            :class="{ 'voice-step3-single': voiceInputTool !== 'other' }"
-          >
+          <div class="step-body">
             <div class="voice-shortcut-panel">
               <strong class="voice-shortcut-panel-title">{{ t("常用语音快捷键") }}</strong>
               <div class="chip-select voice-shortcut-chips">
@@ -1430,48 +1489,54 @@ onUnmounted(() => {
               variant="stacked"
             />
           </div>
-        </div>
-      </section>
+        </section>
 
-      <section class="setup-step voice-step-tool-setup" data-step="tool-setup" aria-labelledby="voiceStepToolSetupTitle">
-        <div class="step-head">
-          <span class="step-index">4</span>
-          <div class="step-head-copy">
-            <strong id="voiceStepToolSetupTitle">{{ t("语音输入工具设置") }}</strong>
-            <p class="col-subtitle">{{ step4Subtitle }}</p>
+        <div class="voice-guide-divider" aria-hidden="true"></div>
+
+        <!-- 第 3 栏：③ 语音输入工具设置 -->
+        <section
+          class="setup-step voice-step-tool-setup"
+          data-step="tool-setup"
+          aria-labelledby="voiceStepToolSetupTitle"
+        >
+          <div class="step-head">
+            <span class="step-index">3</span>
+            <div class="step-head-copy">
+              <strong id="voiceStepToolSetupTitle">{{ t("语音输入工具设置") }}</strong>
+              <p class="col-subtitle">{{ t("完成语音工具内语音输入设置") }}</p>
+            </div>
           </div>
-        </div>
-        <div class="step-body">
-          <div class="voice-instruction-section">
-            <p class="voice-checklist-title">
-              <span class="dot"></span>{{ t("一次性设置") }}
-            </p>
-            <ol class="voice-numbered-steps">
-              <li v-for="(step, index) in setupSteps" :key="index">
-                <span class="num">{{ index + 1 }}.</span>
-                <span class="voice-step-text">
-                  <template v-for="(segment, si) in stepSegments(step)" :key="si">
-                    <strong v-if="segment.bold">{{ segment.text }}</strong>
-                    <template v-else>{{ segment.text }}</template>
-                  </template>
-                </span>
-              </li>
-            </ol>
+          <div class="step-body">
+            <div class="voice-instruction-section">
+              <p class="voice-checklist-title">
+                <span class="dot"></span>{{ t("一次性设置") }}
+              </p>
+              <ol class="voice-numbered-steps">
+                <li v-for="(step, index) in setupSteps" :key="index">
+                  <span class="num">{{ index + 1 }}.</span>
+                  <span class="voice-step-text">
+                    <template v-for="(segment, si) in stepSegments(step)" :key="si">
+                      <strong v-if="segment.bold">{{ segment.text }}</strong>
+                      <template v-else>{{ segment.text }}</template>
+                    </template>
+                  </span>
+                </li>
+              </ol>
+            </div>
+            <div class="voice-instruction-section">
+              <p class="voice-checklist-title">
+                <span class="dot"></span>{{ t("每次使用") }}
+              </p>
+              <ol class="voice-numbered-steps">
+                <li v-for="(step, index) in useSteps" :key="index">
+                  <span class="num">{{ index + 1 }}.</span>
+                  <span class="voice-step-text">{{ step }}</span>
+                </li>
+              </ol>
+            </div>
           </div>
-          <div class="voice-instruction-divider"></div>
-          <div class="voice-instruction-section">
-            <p class="voice-checklist-title">
-              <span class="dot"></span>{{ t("每次使用") }}
-            </p>
-            <ol class="voice-numbered-steps">
-              <li v-for="(step, index) in useSteps" :key="index">
-                <span class="num">{{ index + 1 }}.</span>
-                <span class="voice-step-text">{{ step }}</span>
-              </li>
-            </ol>
-          </div>
-        </div>
-      </section>
+        </section>
+      </div>
     </article>
 
     <HotkeyEditorDialog
@@ -1493,26 +1558,32 @@ onUnmounted(() => {
 <style scoped>
 .voice-input-page {
   width: 100%;
-  padding-bottom: 8px;
+  padding-bottom: 2px;
 }
 
 .voice-input-header {
   flex-direction: column;
   align-items: flex-start;
   gap: 0;
+  margin-bottom: 10px;
 }
 .voice-input-header h1 {
   font-size: 24px;
 }
+.voice-input-subtitle {
+  margin-top: 4px;
+  font-size: 13px;
+}
 
+/* 测试卡 */
 .voice-test-card {
   display: flex;
   align-items: flex-start;
   gap: 12px;
   margin-top: 0;
-  padding: 14px;
+  padding: 12px 14px;
   border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
-  border-radius: 16px;
+  border-radius: 14px;
   background: linear-gradient(
     135deg,
     color-mix(in srgb, var(--accent) 7%, var(--card)),
@@ -1526,7 +1597,7 @@ onUnmounted(() => {
   flex: none;
   width: 34px;
   height: 34px;
-  border-radius: 50%;
+  border-radius: 10px;
   background: color-mix(in srgb, var(--accent) 11%, transparent);
   color: var(--accent);
 }
@@ -1538,14 +1609,15 @@ onUnmounted(() => {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
 }
 .voice-test-body h2 {
-  margin: 0;
+  display: block;
+  margin: 0 0 7px;
   padding-top: 3px;
   color: var(--text-primary);
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 600;
 }
 .voice-test-field {
@@ -1553,8 +1625,8 @@ onUnmounted(() => {
 }
 .voice-test-input {
   width: 100%;
-  min-height: 44px;
-  padding: 10px 14px;
+  height: 36px;
+  padding: 0 40px 0 12px;
   border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
   border-radius: 10px;
   background: var(--surface-solid);
@@ -1562,9 +1634,7 @@ onUnmounted(() => {
   font-size: 13px;
   line-height: 1.45;
   outline: none;
-}
-.voice-test-field .voice-test-input {
-  padding-right: 40px;
+  box-sizing: border-box;
 }
 .voice-test-input::placeholder {
   color: var(--text-secondary);
@@ -1601,34 +1671,93 @@ onUnmounted(() => {
   height: 15px;
 }
 
+/* 横版三栏引导卡 */
 .voice-guide-panel {
-  margin-top: 14px;
+  margin-top: 12px;
   padding: 0;
   border: 1px solid var(--border);
-  border-radius: 18px;
+  border-radius: 16px;
   background: var(--card);
   box-shadow: 0 1px 3px var(--shadow-card);
   overflow: hidden;
 }
-.tool-list {
+.voice-guide-panel > .voice-audio-callout {
+  margin: 12px 18px 0;
+}
+.voice-guide-columns {
   display: grid;
+  grid-template-columns: minmax(0, 1fr) 1px minmax(0, 1fr) 1px minmax(0, 1fr);
+}
+.voice-guide-divider {
+  background: var(--border);
+}
+.setup-step {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 16px 18px 18px;
+}
+.step-head {
+  display: flex;
+  align-items: flex-start;
   gap: 9px;
 }
+.voice-guide-panel .step-index {
+  width: 24px;
+  height: 24px;
+  font-size: 12px;
+  box-shadow: 0 2px 7px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.step-head-copy {
+  min-width: 0;
+}
+.step-head-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.step-head-copy strong {
+  display: block;
+  color: var(--text-primary);
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.step-head-copy .col-subtitle {
+  margin: 2px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.step-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* 第 1 栏：工具卡（名称 + 说明 + 状态徽标；选中已安装应用工具显示官网） */
+.tool-list {
+  display: grid;
+  gap: 8px;
+}
 .tool-card-shell {
-  position: relative;
+  min-width: 0;
 }
 .tool-card {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  gap: 9px;
   width: 100%;
-  padding: 11px 12px;
+  padding: 9px 11px;
   border: 1px solid var(--border);
-  border-radius: 13px;
+  border-radius: 11px;
   background: var(--surface-control);
   color: var(--text-primary);
   text-align: left;
   cursor: pointer;
+  box-sizing: border-box;
   transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s;
 }
 .tool-card:hover {
@@ -1640,9 +1769,16 @@ onUnmounted(() => {
   background: color-mix(in srgb, var(--accent) 7%, var(--card));
   box-shadow: 0 1px 3px color-mix(in srgb, var(--accent) 12%, transparent);
 }
-.tool-card:disabled {
+.tool-card[aria-disabled="true"] {
   cursor: default;
   opacity: 0.55;
+}
+.tool-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+body.pointer-nav .tool-card:focus-visible {
+  outline: none;
 }
 .tool-card .radio {
   flex: none;
@@ -1653,20 +1789,49 @@ onUnmounted(() => {
   border-radius: 50%;
   background: var(--card);
   box-shadow: none;
+  box-sizing: border-box;
 }
 .tool-card.selected .radio {
   border-color: var(--accent);
   box-shadow: inset 0 0 0 3px var(--card), inset 0 0 0 8px var(--accent);
 }
 .tool-card-copy {
+  display: flex;
   flex: 1;
+  flex-direction: column;
+  gap: 2px;
   min-width: 0;
 }
-.tool-card strong {
-  display: block;
+.tool-card-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.tool-card-top strong {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-primary);
   font-size: 13.5px;
   font-weight: 600;
   line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tool-website-link {
+  flex: none;
+  padding: 0 2px;
+  border: none;
+  background: transparent;
+  color: var(--accent-text);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  cursor: pointer;
+}
+.tool-website-link:hover {
+  text-decoration: underline;
 }
 .tool-status-badge {
   display: inline-flex;
@@ -1674,14 +1839,10 @@ onUnmounted(() => {
   flex: none;
   padding: 2px 7px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   line-height: 1.25;
   white-space: nowrap;
-}
-.tool-card .tool-status-badge {
-  margin-left: auto;
-  margin-top: 1px;
 }
 .tool-status-badge.ok {
   color: var(--success-text);
@@ -1695,35 +1856,26 @@ onUnmounted(() => {
   color: var(--text-secondary);
   background: color-mix(in srgb, var(--text-secondary) 12%, transparent);
 }
-.tool-website-link {
-  position: absolute;
-  right: 12px;
-  bottom: 5px;
-  padding: 2px 4px;
-  border: none;
-  background: transparent;
-  color: var(--accent-text);
+.tool-card-desc {
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
   font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
+  line-height: 1.4;
 }
-.tool-website-link:hover {
-  text-decoration: underline;
-}
-
-.voice-other-tips strong {
-  color: var(--text-primary);
-  font-weight: 600;
-  white-space: nowrap;
+.voice-download-hint {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
+/* 第 1 栏：状态 / 操作卡 + 冲突提示 */
 .voice-tool-status-card {
   display: grid;
-  gap: 7px;
-  margin-bottom: 14px;
-  padding: 10px;
+  gap: 6px;
+  padding: 9px 11px;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 11px;
   background: color-mix(in srgb, var(--text-primary) 2.5%, var(--card));
 }
 .voice-tool-status-card.warn {
@@ -1734,7 +1886,17 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+.voice-tool-status-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.voice-tool-status-card .tool-status-badge {
+  font-size: 12px;
 }
 .voice-tool-status-title {
   color: var(--text-primary);
@@ -1751,6 +1913,10 @@ onUnmounted(() => {
   margin: 0;
   color: var(--error-text);
 }
+.voice-tool-status-card .button-row {
+  margin-top: 2px;
+  justify-content: flex-start;
+}
 .voice-tool-open-button {
   padding: 4px 8px;
   border: 1px solid var(--border);
@@ -1760,6 +1926,7 @@ onUnmounted(() => {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
 }
 .voice-tool-open-button.warning {
   border-color: color-mix(in srgb, var(--error-text) 55%, transparent);
@@ -1779,6 +1946,7 @@ onUnmounted(() => {
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
 }
 .voice-tool-recheck-button:hover:not(:disabled) {
   border-color: var(--accent-border);
@@ -1788,172 +1956,20 @@ onUnmounted(() => {
   cursor: default;
   opacity: 0.55;
 }
-.voice-instruction-section {
-  display: grid;
-  gap: 8px;
-}
-.voice-instruction-section .voice-checklist-title {
-  margin: 0;
-  color: var(--text-primary);
-  font-size: 12.5px;
-  font-weight: 600;
-}
-.voice-instruction-section .voice-numbered-steps {
-  gap: 5px;
-}
-.voice-instruction-section .voice-numbered-steps li {
-  grid-template-columns: 20px minmax(0, 1fr);
-  gap: 6px;
-  color: var(--text-secondary);
-  font-size: 12.5px;
-  line-height: 1.5;
-}
-.voice-instruction-section .voice-numbered-steps .num {
-  color: var(--accent-text);
-  font-weight: 600;
-}
-.voice-step-text {
-  color: var(--text-secondary);
-}
-.voice-step-text strong {
-  color: inherit;
-  font-weight: 600;
-}
-.voice-instruction-divider {
-  height: 1px;
-  margin: 14px 0;
-  background: var(--border);
-}
-
-/* 四步纵向设置布局 */
-.voice-guide-panel {
-  margin-top: 16px;
-  padding: 2px 20px;
-  border-radius: 16px;
-  overflow: visible;
-}
-.setup-step {
-  display: grid;
-  grid-template-columns: 205px minmax(0, 1fr);
-  gap: 16px;
-  padding: 17px 0;
-  border-top: 1px solid color-mix(in srgb, var(--text-primary) 7%, transparent);
-}
-.voice-guide-panel > .setup-step:first-of-type {
-  border-top: 0;
-}
-.step-head {
+.voice-tool-conflict {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding-top: 1px;
-}
-.step-head-copy {
-  min-width: 0;
-}
-.step-head-title-line {
-  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-}
-.step-head-copy strong {
-  display: block;
-  color: var(--text-primary);
-  font-size: 14.5px;
-  font-weight: 600;
-  line-height: 1.35;
-}
-.step-head-copy .col-subtitle {
-  margin: 3px 0 0;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.45;
-}
-.step-body {
-  min-width: 0;
-}
-.voice-guide-panel .step-index {
-  width: 24px;
-  height: 24px;
-  font-size: 12px;
-  box-shadow: 0 2px 7px color-mix(in srgb, var(--accent) 26%, transparent);
-}
-
-/* 第 1 步：三个工具卡横排 */
-.voice-step-tools .tool-list {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-}
-.voice-step-tools .tool-card-shell {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 4px;
-  min-width: 0;
-}
-.voice-step-tools .tool-card {
-  align-items: center;
-  width: 100%;
-  min-height: 58px;
-  padding: 10px 11px;
-}
-/* 第 2 步：提示逐行展示 */
-.voice-step-tips .info-callout {
-  margin: 0 0 10px;
-}
-.voice-tips-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
+  justify-content: space-between;
+  gap: 6px 12px;
   margin: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: 11px;
-  background: var(--surface-subtle);
-  list-style: none;
+  font-size: 12.5px;
 }
-.voice-tip-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  line-height: 1.6;
-}
-.voice-tip-dot {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 17px;
-  height: 17px;
-  margin-top: 1px;
-  border-radius: 50%;
-  background: var(--accent-surface);
-  color: var(--accent-text);
-  font-size: 10px;
-  font-weight: 700;
-}
-.voice-tip-row > strong {
-  flex: none;
-  width: 64px;
-  color: var(--text-primary);
-  font-weight: 600;
-}
-.voice-tip-text {
-  flex: 1;
-  min-width: 0;
+.voice-tool-conflict .button-row {
+  margin-top: 0;
 }
 
-/* 第 3 步：常用快捷键 + 自动切换 */
-.voice-step3-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
-  gap: 12px;
-  align-items: start;
-}
-.voice-step3-grid.voice-step3-single {
-  grid-template-columns: minmax(0, 1fr);
-}
+/* 第 2 栏：常用语音快捷键 + 自动切换输入法 */
 .voice-shortcut-panel {
   padding: 12px 13px;
   border: 1px solid var(--border);
@@ -1963,7 +1979,7 @@ onUnmounted(() => {
 .voice-shortcut-panel-title {
   display: block;
   color: var(--text-primary);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
 }
 .voice-shortcut-chips {
@@ -2030,7 +2046,7 @@ onUnmounted(() => {
   border-left: 1px solid color-mix(in srgb, var(--accent) 18%, transparent);
   background: transparent;
   color: var(--text-secondary);
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1;
   cursor: pointer;
 }
@@ -2050,6 +2066,10 @@ onUnmounted(() => {
   color: var(--text-secondary);
   font-size: 12.5px;
 }
+.chip.voice-shortcut-add::before {
+  content: "＋";
+  margin-right: 3px;
+}
 .chip.voice-shortcut-add:hover:not(:disabled) {
   border-color: var(--accent-border);
   background: var(--accent-hover);
@@ -2062,117 +2082,54 @@ onUnmounted(() => {
   font-weight: 600;
 }
 .voice-hotkey-message {
-  margin: 9px 0 0;
+  margin: 8px 0 0;
 }
 
-/* 第 4 步：工具设置 */
+/* 第 3 栏：一次性设置 / 每次使用（无横线，两段拉开间距） */
 .voice-step-tool-setup .step-body {
+  gap: 14px;
+  align-content: start;
+}
+.voice-instruction-section {
   display: grid;
-  grid-template-columns: minmax(0, 1.22fr) minmax(0, 1fr);
-  gap: 16px;
-  align-items: start;
-}
-.voice-step-tool-setup .step-body > * {
-  grid-column: 1 / -1;
-}
-.voice-step-tool-setup .step-body > .voice-instruction-section {
-  grid-column: auto;
+  gap: 6px;
   margin: 0;
   padding: 0;
 }
-.voice-step-tool-setup .step-body > .voice-instruction-section + .voice-instruction-section {
-  padding-left: 16px;
-  border-left: 1px solid var(--border);
+.voice-instruction-section .voice-checklist-title {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
 }
-.voice-step-tool-setup .voice-instruction-divider {
-  display: none;
+.voice-instruction-section .voice-numbered-steps {
+  gap: 4px;
 }
-.voice-step-tool-setup .voice-instruction-section .voice-checklist-title {
-  margin-top: 0;
+.voice-instruction-section .voice-numbered-steps li {
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.voice-instruction-section .voice-numbered-steps .num {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+.voice-step-text {
+  color: var(--text-secondary);
+}
+.voice-step-text strong {
+  color: inherit;
+  font-weight: 600;
 }
 
 @media (max-width: 980px) {
-  .setup-step {
-    grid-template-columns: 1fr;
-    gap: 10px;
+  .voice-guide-columns {
+    grid-template-columns: minmax(0, 1fr);
   }
-  .voice-step-tools .tool-list {
-    grid-template-columns: 1fr;
+  .voice-guide-divider {
+    height: 1px;
   }
-  .voice-step3-grid {
-    grid-template-columns: 1fr;
-  }
-  .voice-step-tool-setup .step-body {
-    grid-template-columns: 1fr;
-  }
-  .voice-step-tool-setup
-    .step-body
-    > .voice-instruction-section
-    + .voice-instruction-section {
-    padding-top: 12px;
-    padding-left: 0;
-    border-top: 1px solid var(--border);
-    border-left: 0;
-  }
-}
-
-/* 一屏布局共享约束（间距与字号以下方当前规则为准） */
-.voice-input-page { padding-bottom: 2px; }
-.voice-step-tools .tool-card-shell { display: block; }
-.voice-step-tools .tool-card-copy { display: flex; align-items: center; }
-.voice-step-tools .tool-card .radio { margin-top: 0; }
-.voice-tool-status-actions { display: flex; align-items: center; gap: 8px; }
-.voice-tool-status-card .tool-website-link { position: static; right: auto; bottom: auto; padding: 2px 4px; }
-.voice-step-tips .info-callout .button-row { margin-top: 5px; }
-.voice-step-tips .voice-tool-conflict {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px 12px;
-}
-.voice-step-tips .voice-tool-conflict .button-row { margin-top: 0; }
-.voice-step-tool-setup .voice-instruction-section .voice-checklist-title { margin: 0; }
-
-/* 2026-12-21 第二轮反馈：恢复测试框标题与适度间距，弹窗不被裁切 */
-.voice-test-card { margin-top: 0; padding: 12px 14px; align-items: flex-start; border-radius: 14px; }
-.voice-test-icon { width: 34px; height: 34px; border-radius: 10px; }
-.voice-test-body h2 { display: block; margin: 0 0 7px; font-size: 14px; }
-.voice-test-input { height: 36px; padding: 0 12px; }
-.voice-guide-panel { margin-top: 12px; padding: 0 20px; border-radius: 16px; overflow: visible; }
-.setup-step { grid-template-columns: 220px minmax(0, 1fr); gap: 18px; padding: 14px 0; }
-.step-head { gap: 10px; }
-.voice-guide-panel .step-index { width: 24px; height: 24px; font-size: 12px; }
-.step-head-copy strong { font-size: 15px; line-height: 1.35; }
-.step-head-copy .col-subtitle { margin-top: 2px; font-size: 12px; line-height: 1.4; }
-.voice-step-tools .tool-list { gap: 10px; }
-.voice-step-tools .tool-card { min-height: 44px; padding: 10px 12px; border-radius: 11px; }
-.voice-step-tools .tool-card strong { font-size: 13.5px; }
-.voice-step-tools .tool-card .radio { width: 15px; height: 15px; }
-.voice-step-tips .voice-tool-status-card { margin-bottom: 10px; gap: 6px; padding: 10px 12px; border-radius: 11px; }
-.voice-step-tips .info-callout { margin: 0 0 10px; padding: 9px 12px; font-size: 12.5px; }
-.voice-tips-panel { gap: 6px; padding: 10px 12px; border-radius: 11px; }
-.voice-tip-row { gap: 8px; font-size: 12.5px; line-height: 1.55; }
-.voice-tip-dot { width: 17px; height: 17px; font-size: 10px; }
-.voice-tip-row > strong { width: 68px; }
-.voice-step3-grid { gap: 14px; align-items: start; }
-.voice-shortcut-panel { padding: 12px 13px; border-radius: 12px; }
-.voice-shortcut-panel-title { font-size: 13px; }
-.voice-shortcut-chips { gap: 8px; margin-top: 10px; }
-.voice-shortcut-chip { height: 32px; }
-.voice-shortcut-chip .voice-shortcut-select { min-height: 30px; padding: 0 12px; font-size: 12.5px; }
-.voice-shortcut-delete { width: 24px; font-size: 14px; }
-.chip.voice-shortcut-add { height: 32px; padding: 0 12px; font-size: 12.5px; }
-.voice-step-tool-setup .step-body { gap: 16px; }
-.voice-step-tool-setup .voice-instruction-section { gap: 6px; }
-.voice-step-tool-setup .voice-instruction-section .voice-checklist-title { font-size: 12.5px; }
-.voice-step-tool-setup .voice-numbered-steps { gap: 4px; }
-.voice-step-tool-setup .voice-numbered-steps li { gap: 6px; font-size: 12.5px; line-height: 1.5; }
-.voice-hotkey-message { margin: 8px 0 0; }
-
-/* 默认最小窗口（1066×772）在扣除侧栏后步骤 4 会换行多占约 24px；
-   仅在窄且短的窗口略收紧步骤上下留白，宽窗口维持原间距。 */
-@media (max-height: 790px) and (max-width: 1239px) {
-  .setup-step { padding: 10px 0; }
 }
 </style>

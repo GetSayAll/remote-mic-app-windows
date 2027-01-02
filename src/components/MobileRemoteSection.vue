@@ -947,6 +947,18 @@ async function onOpenMobileDownloadPage(): Promise<void> {
   color: var(--text-primary);
 }
 
+/* Mac 布局（连接页私有布局与向导「用手机连接」共用）的下载胶囊与向导同款主题色。 */
+.mobile-remote-card.mac-style .mobile-download-pill {
+  background: var(--accent-surface);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.mobile-remote-card.mac-style .mobile-download-pill:hover {
+  background: var(--accent-surface-strong);
+  color: var(--accent-text);
+}
+
 .mobile-remote-copy p {
   margin: 4px 0 0;
   color: var(--muted);

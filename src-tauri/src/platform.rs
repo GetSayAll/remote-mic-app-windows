@@ -4,7 +4,7 @@ use sayall_windows::send_input::{ButtonAction, KeyChord, ScrollDirection, SendIn
 use sayall_windows::transcript_capture::CapturedTranscript;
 use sayall_windows::{
     AudioEndpoint, AudioSnapshot, ConnectionSnapshot, PairedRemote, PlatformError,
-    PlatformSnapshot, UsageCounters, VoicePrioritySnapshot, WindowsPlatform,
+    PlatformSnapshot, RemoteDeviceSnapshot, UsageCounters, VoicePrioritySnapshot, WindowsPlatform,
 };
 use std::fmt::Debug;
 use std::sync::Arc;
@@ -14,8 +14,20 @@ pub trait PlatformRuntime: Debug + Send + Sync {
     fn snapshot(&self) -> PlatformSnapshot;
     fn scan_paired_remotes(&self) -> Result<Vec<PairedRemote>, PlatformError>;
     fn connection_snapshot(&self) -> ConnectionSnapshot;
+    /// 多遥控器（2026-12-24）：所有已记住/已连接设备的快照；仿真平台为空。
+    fn remote_device_snapshots(&self) -> Vec<RemoteDeviceSnapshot> {
+        Vec::new()
+    }
     fn connect_remote(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError>;
     fn disconnect_remote(&self) -> Result<ConnectionSnapshot, PlatformError>;
+    /// 多遥控器（2026-12-24）：断开指定设备；默认退化为断开当前设备。
+    fn disconnect_remote_device(
+        &self,
+        device_id: String,
+    ) -> Result<ConnectionSnapshot, PlatformError> {
+        let _ = device_id;
+        self.disconnect_remote()
+    }
     #[cfg(windows)]
     fn restore_remote(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError>;
     fn list_audio_endpoints(&self) -> Result<Vec<AudioEndpoint>, PlatformError>;
@@ -96,6 +108,17 @@ pub trait PlatformRuntime: Debug + Send + Sync {
     fn set_voice_input_tool(&self, _tool: Option<VoiceInputTool>) {}
     fn restore_voice_input_tool(&self, _tool: Option<VoiceInputTool>) {}
     fn set_chromecast_voice_mode(&self, _mode: sayall_core::settings::ChromecastVoiceMode) {}
+    fn set_chromecast_voice_mode_for(
+        &self,
+        _device_token: &str,
+        _mode: sayall_core::settings::ChromecastVoiceMode,
+    ) {
+    }
+    fn set_chromecast_voice_modes(
+        &self,
+        _modes: std::collections::BTreeMap<String, sayall_core::settings::ChromecastVoiceMode>,
+    ) {
+    }
     fn set_auto_switch_input_method(
         &self,
         _enabled: bool,
@@ -133,6 +156,28 @@ pub trait PlatformRuntime: Debug + Send + Sync {
     }
     fn button_mappings(&self) -> sayall_windows::send_input::ButtonMappings;
     fn set_button_mappings(&self, mappings: sayall_windows::send_input::ButtonMappings);
+    /// 多遥控器（2026-12-24）：全量下发按设备的按键映射；仿真平台空实现。
+    fn set_device_mappings(
+        &self,
+        mappings: std::collections::BTreeMap<String, sayall_windows::send_input::ButtonMappings>,
+    ) {
+        let _ = mappings;
+    }
+    /// 多遥控器：手动切换当前活动设备（连接页点卡片 / 按键页切换条）。
+    fn set_active_remote_device(
+        &self,
+        device_id: String,
+    ) -> Result<ConnectionSnapshot, PlatformError> {
+        let _ = device_id;
+        Err(PlatformError::UnsupportedPlatform)
+    }
+    /// 启动恢复初始活动设备（不算用户手动离线选择）。
+    fn restore_active_remote_device(
+        &self,
+        device_id: String,
+    ) -> Result<ConnectionSnapshot, PlatformError> {
+        self.set_active_remote_device(device_id)
+    }
     /// 手机遥控使用的音频/按键/语音句柄；默认无（仿真与无手机遥控的平台）。
     #[cfg(windows)]
     fn phone_remote_audio(&self) -> Option<Arc<sayall_windows::audio::AudioRuntime>> {
@@ -265,12 +310,23 @@ impl PlatformRuntime for WindowsPlatform {
         self.connection_snapshot()
     }
 
+    fn remote_device_snapshots(&self) -> Vec<RemoteDeviceSnapshot> {
+        self.remote_device_snapshots()
+    }
+
     fn connect_remote(&self, device_id: String) -> Result<ConnectionSnapshot, PlatformError> {
         self.connect_remote(device_id)
     }
 
     fn disconnect_remote(&self) -> Result<ConnectionSnapshot, PlatformError> {
         self.disconnect_remote()
+    }
+
+    fn disconnect_remote_device(
+        &self,
+        device_id: String,
+    ) -> Result<ConnectionSnapshot, PlatformError> {
+        self.disconnect_remote_device(device_id)
     }
 
     #[cfg(windows)]
@@ -410,6 +466,21 @@ impl PlatformRuntime for WindowsPlatform {
         WindowsPlatform::set_chromecast_voice_mode(self, mode)
     }
 
+    fn set_chromecast_voice_mode_for(
+        &self,
+        device_token: &str,
+        mode: sayall_core::settings::ChromecastVoiceMode,
+    ) {
+        WindowsPlatform::set_chromecast_voice_mode_for(self, device_token, mode)
+    }
+
+    fn set_chromecast_voice_modes(
+        &self,
+        modes: std::collections::BTreeMap<String, sayall_core::settings::ChromecastVoiceMode>,
+    ) {
+        WindowsPlatform::set_chromecast_voice_modes(self, modes)
+    }
+
     fn set_auto_switch_input_method(
         &self,
         enabled: bool,
@@ -463,6 +534,27 @@ impl PlatformRuntime for WindowsPlatform {
 
     fn set_button_mappings(&self, mappings: sayall_windows::send_input::ButtonMappings) {
         WindowsPlatform::set_button_mappings(self, mappings)
+    }
+
+    fn set_device_mappings(
+        &self,
+        mappings: std::collections::BTreeMap<String, sayall_windows::send_input::ButtonMappings>,
+    ) {
+        WindowsPlatform::set_device_mappings(self, mappings)
+    }
+
+    fn set_active_remote_device(
+        &self,
+        device_id: String,
+    ) -> Result<ConnectionSnapshot, PlatformError> {
+        WindowsPlatform::set_active_remote_device(self, device_id)
+    }
+
+    fn restore_active_remote_device(
+        &self,
+        device_id: String,
+    ) -> Result<ConnectionSnapshot, PlatformError> {
+        WindowsPlatform::restore_active_remote_device(self, device_id)
     }
 
     fn phone_remote_audio(&self) -> Option<Arc<sayall_windows::audio::AudioRuntime>> {
@@ -1051,6 +1143,7 @@ mod simulation {
                 // 丢弃的事件，因此陈旧报文计数从 0 起（2026-09-18 新增字段）。
                 stale_remote_event_count: 0,
                 last_keyboard_report_at: None,
+                last_keyboard_report_at_by_device: Default::default(),
             };
             Ok(state.raw_input.clone())
         }

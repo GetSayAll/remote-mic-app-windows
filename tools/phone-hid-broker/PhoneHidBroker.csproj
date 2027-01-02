@@ -17,7 +17,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="HIDMaestro.Core" HintPath="$(SdkDir)/HIDMaestro.Core.dll" />
-    <None Update="profiles/keyboard.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="profiles/keyboard.json" CopyToOutputDirectory="Always" CopyToPublishDirectory="Always" />
     <None Include="$(SdkDir)/LICENSE;$(SdkDir)/THIRD-PARTY-NOTICES.txt" Link="licenses/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <Target Name="PrepareHidSdk" BeforeTargets="ResolveAssemblyReferences">

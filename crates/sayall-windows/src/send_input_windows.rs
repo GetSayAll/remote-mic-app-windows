@@ -375,6 +375,17 @@ impl SendInputRuntime {
         self.record(result, "SendInput key-up")
     }
 
+    /// 补发单个原生键的 UP 沿（清除按键映射注入前的系统按下态），不触碰
+    /// 按住型保险状态。
+    pub fn release_key_only(&self, key: KeyCode) -> Result<SendInputSnapshot, PlatformError> {
+        let chord = KeyChord { keys: vec![key] };
+        let events =
+            plan_key_up(&chord).map_err(|error| PlatformError::SendInput(error.to_string()))?;
+        let result =
+            send_key_edges_spaced_with(&events, HOLD_CHORD_EVENT_GAP, real_send_input_batch);
+        self.record(result, "SendInput key-up")
+    }
+
     /// 注入单个 F5 释放沿，清理可能粘在 OS 键态的 F5（2026-09-05 21:08
     /// 实证链路：断连重连场景首个遥控器 F5 D 在武装前泄漏进 OS，若其
     /// UP 沿丢失，OS 认为 F5 持续按下，后续语音和弦全部被语音输入工具按

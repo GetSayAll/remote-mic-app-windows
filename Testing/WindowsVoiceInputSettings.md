@@ -69,6 +69,7 @@
    - 预期：输入法开启「快捷键全局生效」且同快捷键含 `Ctrl+Shift` / `Alt+Shift`（如 `Ctrl+Shift+K`、`Alt+Shift+K`）时，录入仍能收到包含主键的完整组合；日志 `shortcut_capture action=edge` 包含全部按下/抬起边沿（录入开始会重装门控钩子到较新链位置）。
 8. 测试框长尾静音兜底：聚焦测试框，按住语音键说话后停顿约 1 秒再松开。
    - 预期：**不自动粘贴**（测试框与外部应用一致）：会话结束后若剪贴板出现文本，只按目标记一行 `voice_clipboard_fallback outcome=skipped target=test_box|external reason=auto_paste_disabled`（不记录文字内容），不补发 Ctrl+V；输入法直接上屏的文字正常留在测试框/目标应用，不出现重复上屏（见 `Bugs/2026-12-31-voice-clipboard-fallback-external-duplicate-paste.md`）。
+   - 预期（2027-01-02 对齐 Mac / Remote Buddy）：停流后先排空队列并追加约 160ms 尾静音（`audio_session action=finish` 完成），再出现 `chord_release ... reason=stream_stopped`；排队尾音仍在虚拟麦克风播放期间快捷键保持按下，减少“说完立刻结束”时输入法截尾或改走剪贴板。日志出现 `voice_clipboard_fallback outcome=skipped ...` 仍只做诊断，不重新启用自动粘贴。
 9. 测试框语音工具上屏（含 Alt 的语音快捷键，如 Vokie 默认右 Alt + V）：聚焦测试框，按住遥控器语音键说话后松开。
    - 预期：语音工具（Vokie 等）识别后粘贴进测试框；日志出现 `voice_alt_menu_cancel result=ok source=send_input|service_hold|virtual_hid key=left_alt|right_alt reason=own_webview_alt_menu_mode`（快捷键含 Alt 时轻点另一侧 Alt，不使用 Esc，避免触发 Vokie 的「取消转写」）；会话结束后在测试框内 Ctrl+V / Ctrl+A 仍可用；外部应用（如 Qoder）前台时不出现该日志且语音输入行为不变。
    - 预期：语音输入工具 + 任意快捷键（单侧 Alt，或自定义含 Alt 组合）**不出现** `voice_alt_menu_cancel`（源为 `broker_alt` / `service_hold` / `virtual_hid` 的 Other 工具均不补点）；直接输出正常提交无下划线；剪贴板兜底已停用自动粘贴（见第 8 条：只记 `outcome=skipped` 诊断，不再补发 Ctrl+V）。
@@ -148,3 +149,10 @@
 - 自动化覆盖：四步标题与副标题、测试输入框清空、工具卡徽标与官网入口、第 2 步逐行提示与工具/目标切换提示、第 3 步常用快捷键（加载/新增/删除/删除失败回退/预设不重复加入/持久化调用）、第 4 步状态无关的一次性/每次使用清单、自动切换卡（默认开启、关闭锁定态、内联目标列表、当前输入法、新提示文案、橙色错误、系统增删同步、定时同步）、语音会话锁定、个性化配置导出导入。
 - 浏览器预览仅证明静态布局与交互状态，不替代真实 App 与系统输入法验证。
 - 真实遥控器 RC001/RC003、真实 TSF 输入法切换与确认选中、慢速云识别/流式上屏下提交稳定后再恢复原输入法（UIA 不可用时的 1.5 秒兜底）、自定义 Ctrl+Shift 快捷键不触发系统输入法切换、用户手动切走不覆盖、自动切换失败阻断语音键、Vokie/Typeless 真实文字上屏仍须现场验收。
+
+## 设备级 Alt 首按读端探测（2027-01-02 失败尝试，已撤销）
+
+- 2.0.45 曾为 broker 虚拟键盘按住增加 WASAPI 读端探测：按下后等待最多 1200ms；超时则释放 RightAlt、间隔 70ms 重按一次并缓存 300 秒 unresponsive。
+- 真机 2.0.45 日志（小米 RC003）：首按 `voice_ime_probe session=5 path=broker_alt outcome=unresponsive elapsed_ms=1209 action=retry_once` → 41.063 释放 → 41.160 重按；首次实际动作被拖到按下后约 1.35 秒，且释放重按会打断输入法冷启动/切换，用户观察为第一、二次都拉不起语音条，第三次才成功。第二次起因 unresponsive 缓存直接跳过探测，反而恢复即时按下。
+- 结论：该探测把“按下即注入、按住直到松键”的实时语义改成了带超时的等待/释放/重按，违反用户实际输入法响应节拍。2.0.46 已整体移除探测与重试，恢复按下即 `chord_press`、松键/停流即 `chord_release`；`ime_capture_probe` 只保留给 SendInput 自定义组合键的既有回退探测。
+- 同时发现首个小米语音按不响的另一根因：多遥控器下语音开始会切换活动设备，旧款 D2 许可随活动型号从 Chromecast 恢复/改绑，D2 服务日志实测 rebind/restore 需要约 1.3–1.8 秒（如 2.0.44 首按 18:24:04.234 → rebind 完成 18:24:05.676；2.0.45 首按 04:23:39.806 → rebind 完成 04:23:41.616），期间合成的 RightAlt 丢失。2.0.46 起 `d2_rebind_target_address` 在活动设备是 Chromecast/RC001 但仅一支 RC003 在线时仍稳定指向该 RC003，不再随语音开始反复 restore/rebind；多支 RC003 无法唯一确定时仍 fail-open。

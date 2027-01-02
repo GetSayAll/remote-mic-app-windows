@@ -851,6 +851,7 @@ describe("Onboarding wizard shell", () => {
     );
     // 底部那段提示按现场要求删掉。
     expect(wrapper.text()).not.toContain("设置中途可以随时退出");
+    // 编号连续 1–5（第 2 条下方是「打开蓝牙设置」按钮行，不占编号）。
     // 小米流程不展示 Chromecast 专属文案。
     expect(wrapper.text()).not.toContain("Chromecast Remote");
     const nums = wrapper.findAll(".onboarding-num").map((node) => node.text());
