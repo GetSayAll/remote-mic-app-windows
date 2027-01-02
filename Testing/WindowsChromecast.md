@@ -102,3 +102,10 @@
   - 静默超时不再走失败式 abort：`ChromecastVoiceRuntime::prepare_silence_stop` 合成合法物理松键，`handle_control(&[0x00, 0x02])` 走正常 Stop 收尾（精确关流、释放按键、回眸存档、正常 `voice_stopped`），对齐 Remote Buddy 的「看门狗触发正常停流」。
   - `PipelineOutput::StreamStopped` 改为排空队列音频（并在停流前追加 160ms 尾静音）后才释放快捷键；日志顺序变为 `audio_session finish completed` 之后才 `chord_release`。
   - 新增单测 `chromecast_stall_timeout_shortens_after_audio_starts`、`silence_stop_arms_normal_toggle_stop_without_physical_release`；真机复验 deferred。
+
+## 旧款 A3 按下即预写持久流试验结论（2027-01-02，2.0.52 真机失败并回退）
+
+- **试验**：慢链路 Chromecast 点按首次按下（`latency_events >= 60`，旧款 A3=79）立即预写 `MIC_OPEN(0C 01)`，其余路径不变。
+- **真机日志**：三次旧款 A3 语音均出现 `cast_voice action=preopen phase=written result=passed latency_events=79`；远端未回 `MIC_OPEN_ERROR`，也未提前授予宿主持续流；松键后仍经 3 次 `MIC_OPEN` 重试、约 1.1 秒才 `latch phase=granted`（与 2.0.51 相同），首字缺口未缩短。且 `atvv_audio_notify` 仅 72/82/55 回调（`voice_audio_rate degraded rate_hz=5154/5268/4904`，此前 2.0.51 同名流程为 `full rate_hz=12282+`），grant 后紧跟多个 `AUDIO_START`（如 stream 51→52→53）额外换流；三次均未上屏。
+- **结论**：旧款 A3 固件不采纳物理流进行中的 `MIC_OPEN` 预写，且该操作导致音频明显稀疏；`2.0.52` 的预写（`aa257005`）已由 `6a64065b` 回退，恢复 2.0.51 行为（2.0.53）。首字缺口仍为旧款 A3 固件/链路唤醒延迟，只能通过按住说话规避或等固件支持 On-request。
+- **同次真机旁证**：A0 语音 `atvv_audio_notify` 373 回调、`voice_audio_rate full rate_hz=14361`，结束后 `voice_clipboard_fallback outcome=skipped target=external reason=auto_paste_disabled`（外部输入法剪贴板收尾，按产品要求不自动粘贴）；新款 A3 两次掉线分别记录为 HCI `remote_user_terminated`（空闲约 11 分 46 秒后遥控器侧断开，之后不广播导致 3 次重连 `target_absent` 预算暂停）与 `connection_timeout`（手动连接 30 秒后超时，约 5 秒内自动重连成功），两者均未经过预写分支。
