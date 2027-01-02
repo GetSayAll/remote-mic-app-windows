@@ -61,6 +61,8 @@ function actionErrorText(scope: string, error: unknown): string {
 }
 
 const voiceHotkey = ref<KeyChord | null>(null);
+/** Vokie 记住的语音快捷键（null = 从未改过，使用默认右 Alt）。 */
+const vokieToolHotkey = ref<KeyCode[] | null>(null);
 const customShortcuts = ref<KeyChord[]>([]);
 const savingVoiceHotkey = ref(false);
 const savingCustomShortcuts = ref(false);
@@ -203,6 +205,21 @@ const commonShortcutOptions = computed(() =>
 );
 
 /**
+ * Vokie 与 Typeless 的语音快捷键是否一致：只有一致时 Vokie 才可能抢走
+ * Typeless 的语音键，才需要在 Typeless 面板提示冲突。
+ */
+const vokieTypelessShortcutConflict = computed(() => {
+  if (voiceInputTool.value !== "typeless" || vokieRunning.value !== true) return false;
+  const typelessKeys = voiceHotkey.value?.keys ?? [];
+  const vokieKeys =
+    vokieToolHotkey.value && vokieToolHotkey.value.length > 0
+      ? vokieToolHotkey.value
+      : VOICE_TOOL_CHORDS.vokie ?? [];
+  if (typelessKeys.length === 0 || vokieKeys.length === 0) return false;
+  return shortcutIdentity(vokieKeys) === shortcutIdentity(typelessKeys);
+});
+
+/**
  * 选择输入工具：立即把该工具要求的"按住说话快捷键"落盘（用户不需要理解快捷键），
  * 并把工具选择持久化（决定下次进页展示哪套引导与开关）。
  */
@@ -222,7 +239,10 @@ async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
       if (previous === "other") {
         await rememberOtherVoiceHotkey(voiceHotkey.value.keys);
       } else {
-        await rememberVoiceToolHotkey(previous, voiceHotkey.value.keys);
+        const remembered = await rememberVoiceToolHotkey(previous, voiceHotkey.value.keys);
+        if (remembered && previous === "vokie") {
+          vokieToolHotkey.value = [...voiceHotkey.value.keys];
+        }
       }
     }
     await setVoiceInputTool(tool);
@@ -258,6 +278,9 @@ async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
       }
       const keys =
         remembered && remembered.length > 0 ? remembered : VOICE_TOOL_CHORDS[tool];
+      if (tool === "vokie") {
+        vokieToolHotkey.value = remembered && remembered.length > 0 ? [...remembered] : null;
+      }
       if (keys) {
         await applyVoiceHotkey([...keys]);
       }
@@ -320,7 +343,10 @@ async function applyShortcutOption(keys: string[]): Promise<void> {
     const applied = await applyVoiceHotkey(keys);
     const tool = voiceInputTool.value;
     if (applied && (tool === "vokie" || tool === "typeless") && voiceHotkey.value?.keys.length) {
-      await rememberVoiceToolHotkey(tool, voiceHotkey.value.keys);
+      const remembered = await rememberVoiceToolHotkey(tool, voiceHotkey.value.keys);
+      if (remembered && tool === "vokie") {
+        vokieToolHotkey.value = [...voiceHotkey.value.keys];
+      }
     }
   }
 }
@@ -461,6 +487,9 @@ async function saveHotkeyEditor(keys: KeyCode[]): Promise<void> {
     let toolMemorySaved = true;
     if (saved && (tool === "vokie" || tool === "typeless")) {
       toolMemorySaved = await rememberVoiceToolHotkey(tool, saved.keys);
+      if (toolMemorySaved && tool === "vokie") {
+        vokieToolHotkey.value = [...saved.keys];
+      }
       if (unmounted) return;
     }
     if (saved) {
@@ -785,7 +814,7 @@ async function refreshVoiceHotkey() {
 
 async function initializeShortcutSettings(): Promise<void> {
   let customShortcutsLoadFailed = false;
-  const [chord, storedTool, savedCustomShortcuts] = await Promise.all([
+  const [chord, storedTool, savedCustomShortcuts, storedVokieHotkey] = await Promise.all([
     getVoiceHoldHotkey().catch((error) => {
       voiceHotkeyMessage.value = actionErrorText("get_voice_hold_hotkey", error);
       return null;
@@ -796,8 +825,13 @@ async function initializeShortcutSettings(): Promise<void> {
       voiceHotkeyMessage.value = actionErrorText("get_voice_custom_shortcuts", error);
       return [] as KeyChord[];
     }),
+    getVoiceToolHotkey("vokie").catch(() => null),
   ]);
   voiceHotkey.value = chord;
+  vokieToolHotkey.value =
+    Array.isArray(storedVokieHotkey) && storedVokieHotkey.length > 0
+      ? [...storedVokieHotkey]
+      : null;
   customShortcuts.value = Array.isArray(savedCustomShortcuts)
     ? sanitizeCustomShortcuts(savedCustomShortcuts)
     : [];
@@ -1353,7 +1387,7 @@ onUnmounted(() => {
               </div>
             </template>
             <div
-              v-if="voiceInputTool === 'typeless' && vokieRunning === true"
+              v-if="vokieTypelessShortcutConflict"
               class="info-callout warning callout-small voice-tool-conflict"
             >
               {{ t("Vokie 正在运行，会抢走 Typeless 的语音键。请先退出 Vokie。") }}

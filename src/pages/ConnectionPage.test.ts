@@ -1492,6 +1492,88 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
+  it("Vokie 与 Typeless 快捷键不一致时不提示冲突，改成一致后才提示", async () => {
+    const memory: { vokie: string[] | null; typeless: string[] | null } = {
+      vokie: ["left_alt"],
+      typeless: ["right_alt"],
+    };
+    mocks.getVoiceInputTool.mockResolvedValue("typeless");
+    mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["right_alt"] });
+    mocks.getVoiceToolHotkey.mockImplementation(async (tool: "vokie" | "typeless") => memory[tool]);
+    mocks.setVoiceToolHotkey.mockImplementation(
+      async (tool: "vokie" | "typeless", keys: string[]) => {
+        memory[tool] = [...keys];
+        return keys;
+      },
+    );
+    mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
+    mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
+    const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
+    await flushPromises();
+    expect(wrapper.find(".voice-tool-conflict").exists()).toBe(false);
+
+    const pick = (label: string) =>
+      stepSection(wrapper, "shortcuts")
+        .findAll(".voice-shortcut-chip .voice-shortcut-select")
+        .find((chip) => chip.text() === label)!;
+
+    await pick("左 Alt").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".voice-tool-conflict").exists()).toBe(true);
+    expect(wrapper.find(".voice-tool-conflict").text()).toContain("会抢走 Typeless 的语音键");
+    expect(memory.typeless).toEqual(["left_alt"]);
+
+    await pick("右 Alt").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".voice-tool-conflict").exists()).toBe(false);
+    expect(memory.typeless).toEqual(["right_alt"]);
+    wrapper.unmount();
+  });
+
+  it("Vokie 改快捷键后切到 Typeless：按 Vokie 记住的键判断冲突", async () => {
+    const memory: { vokie: string[] | null; typeless: string[] | null } = {
+      vokie: null,
+      typeless: ["right_alt"],
+    };
+    mocks.getVoiceInputTool.mockResolvedValue("vokie");
+    mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["right_alt"] });
+    mocks.getVoiceToolHotkey.mockImplementation(async (tool: "vokie" | "typeless") => memory[tool]);
+    mocks.setVoiceToolHotkey.mockImplementation(
+      async (tool: "vokie" | "typeless", keys: string[]) => {
+        memory[tool] = [...keys];
+        return keys;
+      },
+    );
+    mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
+    mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
+    const wrapper = mount(VoiceInputPage, { props: { runtime: connectedRuntime } });
+    await flushPromises();
+
+    // Vokie 改为左 Alt 并记住；切到 Typeless（右 Alt）→ 不一致，不提示冲突。
+    await stepSection(wrapper, "shortcuts")
+      .findAll(".voice-shortcut-chip .voice-shortcut-select")
+      .find((chip) => chip.text() === "左 Alt")!
+      .trigger("click");
+    await flushPromises();
+    expect(memory.vokie).toEqual(["left_alt"]);
+    await wrapper
+      .findAll(".tool-card")
+      .find((card) => card.text().includes("Typeless"))!
+      .trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".voice-tool-conflict").exists()).toBe(false);
+
+    // 把 Typeless 也改成左 Alt → 与 Vokie 记住的一致，提示冲突。
+    await stepSection(wrapper, "shortcuts")
+      .findAll(".voice-shortcut-chip .voice-shortcut-select")
+      .find((chip) => chip.text() === "左 Alt")!
+      .trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".voice-tool-conflict").exists()).toBe(true);
+    expect(memory.typeless).toEqual(["left_alt"]);
+    wrapper.unmount();
+  });
+
 
   it("「语音输入工具」记住按键：切去 Vokie 再切回来恢复上次选择", async () => {
     mocks.getVoiceInputTool.mockResolvedValue("other");
@@ -2006,6 +2088,7 @@ describe("VB-CABLE first-launch guidance", () => {
 
   it("Typeless 面板的 Vokie 冲突：先确认再退出 Vokie，退出后自动复查", async () => {
     mocks.getVoiceInputTool.mockResolvedValue("typeless");
+    mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["right_alt"] });
     mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
     mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
     mocks.getOtherVoiceHotkey.mockResolvedValue(null);
@@ -2035,6 +2118,7 @@ describe("VB-CABLE first-launch guidance", () => {
 
   it("Vokie 退出后短暂残留：复查仍运行才给条件提示", async () => {
     mocks.getVoiceInputTool.mockResolvedValue("typeless");
+    mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["right_alt"] });
     mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
     mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
     mocks.getOtherVoiceHotkey.mockResolvedValue(null);
@@ -2060,6 +2144,7 @@ describe("VB-CABLE first-launch guidance", () => {
 
   it("退出冲突工具先确认：取消不会结束进程", async () => {
     mocks.getVoiceInputTool.mockResolvedValue("typeless");
+    mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["right_alt"] });
     mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
     mocks.getOtherVoiceHotkey.mockResolvedValue(null);
     mocks.setOtherVoiceHotkey.mockImplementation(async (keys: string[]) => keys);
