@@ -115,6 +115,7 @@ vi.mock("../private/windows-common-phrases", () => ({
 // 私有扩展设置行挂载点：默认按公开空壳口径（没有额外行）。
 const supplementalUi = vi.hoisted(() => ({
   generalSettingsRows: vi.fn<() => unknown[]>(() => []),
+  feedbackSettingsRows: vi.fn<() => unknown[]>(() => []),
 }));
 
 vi.mock("../private/supplemental-pages", () => ({
@@ -122,6 +123,7 @@ vi.mock("../private/supplemental-pages", () => ({
   pageBadges: () => ({}),
   syncSupplementalHostState: () => undefined,
   generalSettingsRows: () => supplementalUi.generalSettingsRows(),
+  feedbackSettingsRows: () => supplementalUi.feedbackSettingsRows(),
 }));
 
 const runtime: RuntimeSnapshot = {

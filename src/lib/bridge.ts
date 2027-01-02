@@ -111,6 +111,15 @@ export const VOKIE_HOMEPAGE_URL = "https://vokie.com/?utm_source=sayall.app";
 export const TYPELESS_HOMEPAGE_URL = "https://www.typeless.com/?via=sayall";
 
 /**
+ * 共享匿名使用数据说明里的隐私政策（对齐 Mac：中文 `/privacy/`，英文 `/en/privacy/`）。
+ *
+ * 与官网入口相同是 opener 白名单的键：新增 URL 必须同步
+ * `src-tauri/capabilities/default.json` 与 `bridge.test.ts` 的白名单断言。
+ */
+export const PRIVACY_POLICY_URL = "https://sayall.app/privacy/";
+export const PRIVACY_POLICY_EN_URL = "https://sayall.app/en/privacy/";
+
+/**
  * 推荐页只加载官网（2026-10-18 用户指定），不在 Windows 客户端复制推荐内容。
  * 官网 `/recommendations/` 设置 `X-Frame-Options: DENY`，因此页面由 Tauri
  * 子 WebView 承载；这里只保留「打开官网」兜底所用的公开地址。
@@ -1265,6 +1274,35 @@ export async function fetchSupplementalUpdateBadge(): Promise<SupplementalUpdate
   return invoke<SupplementalUpdateBadge>("fetch_supplemental_update_badge");
 }
 
+/** 共享匿名使用数据开关状态（设置页私有开关行）。公开构建恒不可用。 */
+export interface UsageTelemetryState {
+  available: boolean;
+  enabled: boolean;
+}
+
+const BROWSER_USAGE_TELEMETRY_STATE: UsageTelemetryState = {
+  available: false,
+  enabled: false,
+};
+
+/** 读取共享匿名使用数据开关状态；公开构建恒返回不可用。 */
+export async function getUsageTelemetryState(): Promise<UsageTelemetryState> {
+  if (!isTauriRuntime()) {
+    return { ...BROWSER_USAGE_TELEMETRY_STATE };
+  }
+  return invoke<UsageTelemetryState>("get_usage_telemetry_state");
+}
+
+/** 保存共享匿名使用数据开关；失败只回稳定错误码。 */
+export async function setUsageTelemetryEnabled(
+  enabled: boolean,
+): Promise<UsageTelemetryState> {
+  if (!isTauriRuntime()) {
+    return { ...BROWSER_USAGE_TELEMETRY_STATE };
+  }
+  return invoke<UsageTelemetryState>("set_usage_telemetry_enabled", { enabled });
+}
+
 /** 个人中心日历的一天（本地日期 `YYYY-MM-DD`）。 */
 export interface UsageProfileDay {
   date: string;
@@ -1712,6 +1750,20 @@ export async function openVokieHomepage(): Promise<void> {
 /** 连接页 / 向导“Typeless 未安装”提示里的官网入口（2026-11-29）。 */
 export async function openTypelessHomepage(): Promise<void> {
   await openExternalUrl(TYPELESS_HOMEPAGE_URL);
+}
+
+/** 隐私政策地址：英文界面使用英文页，其余使用中文页（对齐 Mac）。 */
+export function privacyPolicyUrl(
+  language: EffectiveLanguage = effectiveLanguage.value,
+): string {
+  return language === "en" ? PRIVACY_POLICY_EN_URL : PRIVACY_POLICY_URL;
+}
+
+/** 设置页「共享匿名使用数据」说明里的隐私政策链接。 */
+export async function openPrivacyPolicy(
+  language: EffectiveLanguage = effectiveLanguage.value,
+): Promise<void> {
+  await openExternalUrl(privacyPolicyUrl(language));
 }
 
 /**

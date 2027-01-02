@@ -1,3 +1,4 @@
+import { defineComponent, h } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 
@@ -13,7 +14,15 @@ const bridge = vi.hoisted(() => ({
   openGitHubRepository: vi.fn(),
 }));
 
+// 私有支持设置行挂载点：默认按公开空壳口径（没有额外行）。
+const supplementalUi = vi.hoisted(() => ({
+  feedbackSettingsRows: vi.fn<() => unknown[]>(() => []),
+}));
+
 vi.mock("../../lib/bridge", () => bridge);
+vi.mock("../../private/supplemental-pages", () => ({
+  feedbackSettingsRows: () => supplementalUi.feedbackSettingsRows(),
+}));
 
 import DiagnosticsSection from "./DiagnosticsSection.vue";
 
@@ -24,6 +33,8 @@ function mountSection() {
 describe("DiagnosticsSection diagnostic upload", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    supplementalUi.feedbackSettingsRows.mockReset();
+    supplementalUi.feedbackSettingsRows.mockReturnValue([]);
   });
 
   it("hides the upload entry when no private transport is injected", async () => {
@@ -133,5 +144,33 @@ describe("DiagnosticsSection diagnostic upload", () => {
     await flushPromises();
 
     expect(wrapper.text()).toContain("无法导出诊断包，请稍后重试。");
+  });
+
+  it("在「问题反馈」之上挂载私有支持设置行，公开空壳不显示额外行", async () => {
+    bridge.getDiagnosticUploadState.mockResolvedValue({
+      available: false,
+      configuration: "unavailable",
+    });
+
+    const empty = mountSection();
+    await flushPromises();
+    expect(empty.find(".injected-feedback-row").exists()).toBe(false);
+    expect(empty.find(".feedback-card").exists()).toBe(true);
+    empty.unmount();
+
+    const InjectedRow = defineComponent({
+      name: "InjectedFeedbackSettingsRow",
+      render: () => h("div", { class: "injected-feedback-row" }, "共享匿名使用数据"),
+    });
+    supplementalUi.feedbackSettingsRows.mockReturnValue([InjectedRow]);
+    const wrapper = mountSection();
+    await flushPromises();
+    const row = wrapper.get(".injected-feedback-row");
+    const feedback = wrapper.get(".feedback-card");
+    expect(row.text()).toBe("共享匿名使用数据");
+    expect(
+      row.element.compareDocumentPosition(feedback.element) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 });

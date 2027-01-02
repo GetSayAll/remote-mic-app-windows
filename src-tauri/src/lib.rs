@@ -44,6 +44,7 @@ use diagnostics::DiagnosticReport;
 use membership::{
     EmailCodeDelivery, MembershipAlipayPurchase, MembershipCatalog, MembershipPaymentHandoff,
     MembershipPurchase, MembershipRuntime, MembershipSnapshot, SupplementalUpdateBadge,
+    UsageTelemetryState,
 };
 use platform::PlatformRuntime;
 use recommendations::{
@@ -1162,6 +1163,22 @@ async fn fetch_supplemental_update_badge(
 ) -> Result<SupplementalUpdateBadge, String> {
     let membership = Arc::clone(&state.membership);
     run_membership(move || membership.fetch_supplemental_update_badge()).await
+}
+
+/// 读取共享匿名使用数据开关状态（设置页私有开关行）。公开构建恒为不可用。
+#[tauri::command]
+fn get_usage_telemetry_state(state: tauri::State<'_, AppState>) -> UsageTelemetryState {
+    state.membership.usage_telemetry_state()
+}
+
+/// 保存共享匿名使用数据开关。失败只回稳定错误码。
+#[tauri::command]
+async fn set_usage_telemetry_enabled(
+    state: tauri::State<'_, AppState>,
+    enabled: bool,
+) -> Result<UsageTelemetryState, String> {
+    let membership = Arc::clone(&state.membership);
+    run_membership(move || membership.set_usage_telemetry_enabled(enabled)).await
 }
 
 /// 打开当前订单的托管收银台。
@@ -7624,6 +7641,8 @@ pub fn run() {
         get_membership_alipay_purchase,
         expire_membership_alipay_purchase,
         fetch_supplemental_update_badge,
+        get_usage_telemetry_state,
+        set_usage_telemetry_enabled,
         open_membership_link,
         open_membership_external_url,
         get_system_accent_color,
@@ -7823,6 +7842,8 @@ pub fn run() {
         get_membership_alipay_purchase,
         expire_membership_alipay_purchase,
         fetch_supplemental_update_badge,
+        get_usage_telemetry_state,
+        set_usage_telemetry_enabled,
         open_membership_link,
         open_membership_external_url,
         get_system_accent_color,
