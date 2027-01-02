@@ -191,6 +191,27 @@ const CHROMECAST_VOICE_START_STALL_TIMEOUT: Duration = Duration::from_millis(180
 /// `MIC_OPEN` 锁存协商才恢复音频（2.0.49 实测 `[04 03 02 56]` 在首按后 1.34s
 /// 到达）；期间只有零散物理流帧，不能按普通静默 1 秒超时误杀。
 const CHROMECAST_VOICE_LATCH_STALL_TIMEOUT: Duration = Duration::from_millis(2000);
+/// 旧款 A3 默认链路 `10/79/1000`（latency_events=79），松键后 `MIC_OPEN` 要等
+/// 约 1.0–1.2 秒；新款 A3 `16/10/1000`、A0 `10/49/500`、小米 RC003 不在范围内。
+/// 仅对达到该阈值的 Chromecast 点按会话试验“按下即预写 MIC_OPEN”。
+const PRESS_PREOPEN_MIN_LATENCY_EVENTS: u16 = 60;
+
+fn connection_latency_events(device: &BluetoothLEDevice) -> Option<u16> {
+    match read_connection_parameters(device) {
+        ConnectionParametersObservation::Observed { latency_events, .. } => Some(latency_events),
+        _ => None,
+    }
+}
+
+fn press_preopen_eligible(
+    model: RemoteModel,
+    mode: ChromecastVoiceMode,
+    latency_events: Option<u16>,
+) -> bool {
+    model == RemoteModel::Chromecast
+        && mode == ChromecastVoiceMode::Toggle
+        && latency_events.is_some_and(|latency| latency >= PRESS_PREOPEN_MIN_LATENCY_EVENTS)
+}
 
 fn voice_audio_stall_timeout(
     model: Option<RemoteModel>,
@@ -5873,6 +5894,43 @@ fn handle_control(
                         "cast_voice action=physical_down stream={stream_id} mode={mode} dev={link_key}"
                     ));
                     sync_chromecast_voice_policy(session);
+                    let preopen_latency = session.as_ref().and_then(|active| {
+                        let latency = connection_latency_events(&active.device);
+                        press_preopen_eligible(
+                            active.model,
+                            active.chromecast_voice.mode(),
+                            latency,
+                        )
+                        .then_some(latency)
+                        .flatten()
+                    });
+                    if let Some(latency_events) = preopen_latency {
+                        if session
+                            .as_mut()
+                            .is_some_and(|active| active.chromecast_voice.begin_press_preopen())
+                        {
+                            let capabilities = pipeline.capabilities().cloned();
+                            let result = match (session.as_mut(), capabilities) {
+                                (Some(active), Some(capabilities)) => active
+                                    .write_chromecast_microphone_open_probe(
+                                        capabilities.version,
+                                        capabilities.selected_codec,
+                                    ),
+                                _ => {
+                                    Err(PlatformError::Protocol("Chromecast 能力未确认".to_owned()))
+                                }
+                            };
+                            if result.is_err() {
+                                if let Some(active) = session.as_mut() {
+                                    active.chromecast_voice.cancel_press_preopen();
+                                }
+                            }
+                            gatt_note(format!(
+                                "cast_voice action=preopen phase=written result={} latency_events={latency_events} dev={link_key}",
+                                if result.is_ok() { "passed" } else { "failed" }
+                            ));
+                        }
+                    }
                 }
                 ChromecastStartOutcome::SustainedSecondPress => {
                     if let Err(error) = pipeline.switch_stream(stream_id) {
@@ -5997,6 +6055,17 @@ fn handle_control(
                 }
             }
         } else if bytes.first() == Some(&0x0C) {
+            let preopen_rejected = session.as_mut().is_some_and(|active| {
+                active
+                    .chromecast_voice
+                    .absorb_press_preopen_microphone_open_error()
+            });
+            if preopen_rejected {
+                gatt_note(format!(
+                    "cast_voice action=preopen phase=rejected reason=mic_open_error dev={link_key}"
+                ));
+                return;
+            }
             let close_streams = session
                 .as_mut()
                 .map(|active| active.chromecast_voice.on_microphone_open_error())
@@ -8181,6 +8250,17 @@ impl BleSession {
         self.microphone_opened = true;
         self.host_microphone_opened = true;
         Ok(())
+    }
+
+    fn write_chromecast_microphone_open_probe(
+        &self,
+        version: u16,
+        codec: u8,
+    ) -> Result<(), PlatformError> {
+        let command = AtvvCommand::MicrophoneOpenCapture { version, codec }
+            .encode()
+            .ok_or_else(|| PlatformError::Protocol("无法编码 Chromecast MIC_OPEN".to_owned()))?;
+        self.write(&command)
     }
 
     fn request_microphone_close(
@@ -11688,6 +11768,45 @@ mod tests {
         assert!(voice_throughput_applies_to_model(RemoteModel::Rc001));
         assert!(voice_throughput_applies_to_model(RemoteModel::Rc003));
         assert!(voice_throughput_applies_to_model(RemoteModel::Unknown));
+    }
+
+    #[test]
+    fn press_preopen_only_applies_to_slow_chromecast_toggle() {
+        assert!(press_preopen_eligible(
+            RemoteModel::Chromecast,
+            ChromecastVoiceMode::Toggle,
+            Some(79)
+        ));
+        assert!(!press_preopen_eligible(
+            RemoteModel::Chromecast,
+            ChromecastVoiceMode::Toggle,
+            Some(49)
+        ));
+        assert!(!press_preopen_eligible(
+            RemoteModel::Chromecast,
+            ChromecastVoiceMode::Toggle,
+            Some(10)
+        ));
+        assert!(!press_preopen_eligible(
+            RemoteModel::Chromecast,
+            ChromecastVoiceMode::Toggle,
+            None
+        ));
+        assert!(!press_preopen_eligible(
+            RemoteModel::Chromecast,
+            ChromecastVoiceMode::Hold,
+            Some(79)
+        ));
+        assert!(!press_preopen_eligible(
+            RemoteModel::Rc003,
+            ChromecastVoiceMode::Toggle,
+            Some(79)
+        ));
+        assert!(!press_preopen_eligible(
+            RemoteModel::Rc001,
+            ChromecastVoiceMode::Toggle,
+            Some(79)
+        ));
     }
 
     #[test]

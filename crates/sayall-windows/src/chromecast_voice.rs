@@ -275,6 +275,7 @@ pub struct ChromecastVoiceRuntime {
     host_stream_id: Option<u8>,
     host_requested_stream_open: bool,
     pending_latch: Option<PendingLatch>,
+    press_preopen_active: bool,
     last_open_written_at: Option<Instant>,
     last_hold_release_at: Option<Instant>,
 }
@@ -326,6 +327,40 @@ impl ChromecastVoiceRuntime {
 
     pub fn has_pending_latch(&self) -> bool {
         self.pending_latch.is_some()
+    }
+
+    pub fn has_press_preopen(&self) -> bool {
+        self.press_preopen_active
+    }
+
+    /// 慢链路 Chromecast 点按试验：第一次物理按下仍按住时先预写 MIC_OPEN，
+    /// 尝试让远端在松键前就准备好持久流，缩短换流缺口。
+    pub fn begin_press_preopen(&mut self) -> bool {
+        if !self.is_managed_interaction()
+            || self.mode != ChromecastVoiceMode::Toggle
+            || !self.arbiter.recognition_open()
+            || !self.arbiter.is_tracking_gesture()
+            || self.pending_latch.is_some()
+            || self.press_preopen_active
+        {
+            return false;
+        }
+        self.press_preopen_active = true;
+        true
+    }
+
+    pub fn cancel_press_preopen(&mut self) {
+        self.press_preopen_active = false;
+    }
+
+    /// 预写 MIC_OPEN 被远端拒绝（如 HTT 打断回 0x0F80）时只回收预开状态，
+    /// 不中止正在进行的物理流与后续正常锁存。
+    pub fn absorb_press_preopen_microphone_open_error(&mut self) -> bool {
+        if self.press_preopen_active && self.pending_latch.is_none() {
+            self.press_preopen_active = false;
+            return true;
+        }
+        false
     }
 
     pub fn last_gesture_duration(&self) -> Option<Duration> {
@@ -429,6 +464,7 @@ impl ChromecastVoiceRuntime {
                 self.physical_stream_id = Some(stream_id);
                 self.host_stream_id = None;
                 self.pending_latch = None;
+                self.press_preopen_active = false;
                 self.last_open_written_at = None;
                 self.host_requested_stream_open = false;
                 outcome
@@ -461,6 +497,7 @@ impl ChromecastVoiceRuntime {
         if !self.arbiter.recognition_open() {
             return ChromecastStopOutcome::Ignore;
         }
+        self.press_preopen_active = false;
         let intent = self.arbiter.physical_up(reason, now);
         if self.arbiter.last_gesture_was_debounced {
             let close_physical = self.physical_stream_id.take();
@@ -581,6 +618,7 @@ impl ChromecastVoiceRuntime {
 
     pub fn on_microphone_open_error(&mut self) -> Vec<u8> {
         self.pending_latch = None;
+        self.press_preopen_active = false;
         self.last_open_written_at = None;
         self.host_requested_stream_open = false;
         let _ = self.arbiter.latch_resolved(false);
@@ -601,6 +639,7 @@ impl ChromecastVoiceRuntime {
             }
         }
         self.pending_latch = None;
+        self.press_preopen_active = false;
         self.last_open_written_at = None;
         self.host_requested_stream_open = false;
         self.stream_origin = ChromecastStreamOrigin::None;
@@ -616,6 +655,7 @@ impl ChromecastVoiceRuntime {
         self.host_stream_id = None;
         self.host_requested_stream_open = false;
         self.pending_latch = None;
+        self.press_preopen_active = false;
         self.last_open_written_at = None;
         // 保留 last_hold_release_at：StreamStopped 处理后会调用本方法，而回弹流
         // 正好落在松键后的 150 ms 窗口内，清掉就拦不住了；过期时间戳自然失效。
@@ -1060,5 +1100,61 @@ mod tests {
         );
         // 远端尚未回 AUDIO_START 就断连/中止：宿主申请的 stream 0 仍须被关闭。
         assert_eq!(runtime.take_streams_for_close(), vec![0x00]);
+    }
+
+    #[test]
+    fn press_preopen_error_is_absorbed_and_normal_latch_still_works() {
+        let (mut runtime, now) = ready_runtime();
+        assert_eq!(
+            runtime.on_stream_start(now, 0x03, 0x0C),
+            ChromecastStartOutcome::BeginFirstPress
+        );
+        assert!(runtime.begin_press_preopen());
+        assert!(runtime.has_press_preopen());
+        assert!(runtime.absorb_press_preopen_microphone_open_error());
+        assert!(!runtime.has_press_preopen());
+        assert!(runtime.recognition_open());
+        assert_eq!(runtime.keepalive_stream_id(0x0C), 0x0C);
+
+        let release = now + Duration::from_millis(120);
+        assert_eq!(
+            runtime.on_stream_stopped(release, 0x02),
+            ChromecastStopOutcome::Latch {
+                close_physical: Some(0x0C)
+            }
+        );
+        assert!(!runtime.absorb_press_preopen_microphone_open_error());
+        let due = runtime.next_deadline().expect("settle deadline");
+        assert_eq!(
+            runtime.poll_due(due),
+            Some(ChromecastTimerAction::WriteMicrophoneOpen)
+        );
+        assert_eq!(
+            runtime.on_open_write_result(due, true),
+            ChromecastOpenWriteOutcome::WaitingResponse
+        );
+        assert!(runtime.try_consume_host_stream_grant(due + Duration::from_millis(20), 0x0D));
+        assert!(runtime.recognition_open());
+        assert!(runtime.host_stream_is_open());
+    }
+
+    #[test]
+    fn press_preopen_is_cleared_on_release_and_requires_toggle_first_press() {
+        let (mut runtime, now) = ready_runtime();
+        assert!(!runtime.begin_press_preopen());
+        runtime.on_stream_start(now, 0x03, 0x0C);
+        assert!(runtime.begin_press_preopen());
+        assert!(!runtime.begin_press_preopen());
+        let release = now + Duration::from_millis(120);
+        assert!(matches!(
+            runtime.on_stream_stopped(release, 0x02),
+            ChromecastStopOutcome::Latch { .. }
+        ));
+        assert!(!runtime.has_press_preopen());
+
+        let (mut hold_runtime, hold_now) = ready_runtime();
+        hold_runtime.set_mode(ChromecastVoiceMode::Hold);
+        hold_runtime.on_stream_start(hold_now, 0x03, 0x0C);
+        assert!(!hold_runtime.begin_press_preopen());
     }
 }
