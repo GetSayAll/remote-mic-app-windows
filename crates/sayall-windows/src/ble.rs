@@ -2737,35 +2737,81 @@ fn worker_loop(
                             now,
                             stall_timeout,
                         ) {
-                            // STOP 通知丢失/链路半死：主动收尾，先释放按住说话
-                            // 快捷键，绝不把 UI 和修饰键留给“下一次按下”去赌。
                             let session_id = pipeline.session_id();
                             let samples = active_voice_samples;
                             let silent_ms = last_voice_audio_at
                                 .map_or(0, |last| now.saturating_duration_since(last).as_millis());
-                            gatt_note(format!(
-                                "voice_session action=abort phase=completed terminal_result=failed reason=audio_stall session={} samples={samples} silent_ms={silent_ms} note=stop_not_received",
-                                session_id
-                                    .map_or_else(|| "unknown".to_owned(), |id| id.to_string()),
-                            ));
-                            transcript_capture.cancel_audio();
-                            abort_voice_session(
-                                &mut session,
-                                &mut pipeline,
-                                &state,
-                                &audio,
-                                &send_input,
-                                &mut typeless_tap,
-                                &mut held_hotkey,
-                                &mut held_virtual_hid,
-                                &mut active_voice_samples,
-                                session_id,
-                                "语音流已静默但未收到松开通知，已自动结束本次语音".to_owned(),
-                                "audio_incomplete",
-                                &usage,
-                            );
-                            extend_deadline = None;
-                            last_voice_audio_at = None;
+                            let prepared_chromecast_stop = session
+                                .as_ref()
+                                .is_some_and(|active| active.model == RemoteModel::Chromecast)
+                                && session.as_mut().is_some_and(|active| {
+                                    active.chromecast_voice.prepare_silence_stop()
+                                });
+                            if prepared_chromecast_stop {
+                                // Remote Buddy 在静默超时时走正常停流；Mac/Remote Buddy 都在
+                                // 音频排空后才松开语音快捷键。这里合成一次物理松键收尾，
+                                // 保留回眸存档、流关闭与 UI 正常完成（不再 abort/failed）。
+                                let was_streaming =
+                                    pipeline.state() == VoiceSessionState::Streaming;
+                                let level_session = session_id
+                                    .map_or_else(|| "unknown".to_owned(), |id| id.to_string());
+                                gatt_note(format!(
+                                    "voice_session action=stop phase=completed terminal_result=passed reason=audio_stall session={level_session} samples={samples} silent_ms={silent_ms} note=stop_not_received"
+                                ));
+                                handle_control(
+                                    &link_key,
+                                    &mut session,
+                                    &mut pipeline,
+                                    &state,
+                                    &audio,
+                                    &send_input,
+                                    &voice_hold_hotkey,
+                                    &voice_input_tool,
+                                    &mut typeless_tap,
+                                    &mut held_hotkey,
+                                    &mut held_virtual_hid,
+                                    virtual_hid.as_deref(),
+                                    &usage,
+                                    &mut active_voice_samples,
+                                    &mut extend_deadline,
+                                    &mut last_voice_audio_at,
+                                    &mut voice_stream_started_at,
+                                    &mut active_ime_epoch,
+                                    &sender,
+                                    &voice_session_epoch,
+                                    &transcript_capture,
+                                    &mut transcript_pending_started,
+                                    &mut voice_level,
+                                    &[0x00, 0x02],
+                                );
+                                if was_streaming && pipeline.state() != VoiceSessionState::Streaming
+                                {
+                                    voice_level.log_and_reset(&level_session, "stopped");
+                                }
+                                capabilities_deadline = None;
+                                extend_deadline = None;
+                                last_voice_audio_at = None;
+                            } else {
+                                // 非 Chromecast 或状态无法准备正常停流：维持中止兜底。
+                                transcript_capture.cancel_audio();
+                                abort_voice_session(
+                                    &mut session,
+                                    &mut pipeline,
+                                    &state,
+                                    &audio,
+                                    &send_input,
+                                    &mut typeless_tap,
+                                    &mut held_hotkey,
+                                    &mut held_virtual_hid,
+                                    &mut active_voice_samples,
+                                    session_id,
+                                    "语音流已静默但未收到松开通知，已自动结束本次语音".to_owned(),
+                                    "audio_incomplete",
+                                    &usage,
+                                );
+                                extend_deadline = None;
+                                last_voice_audio_at = None;
+                            }
                         } else if chromecast_deadline.is_some_and(|deadline| deadline <= now) {
                             if let Some(active) = session.as_mut() {
                                 if active.model == RemoteModel::Chromecast {
@@ -6629,9 +6675,6 @@ fn handle_control(
             // 会话结束：取消 MIC_EXTEND 续期节拍（中止路径的过期节拍会在触发时
             // 自行检查会话状态并清除，无需逐处清理）。
             *extend_deadline = None;
-            // 松手统一释放：无论音频排空是否成功，先释放按住的快捷键。
-            release_voice_hold_hotkey(send_input, held_hotkey);
-            release_virtual_hid_hold_async(held_virtual_hid, "stream_stopped");
             {
                 let mut snapshot = lock(state);
                 snapshot.phase = ConnectionPhase::Draining;
@@ -6686,6 +6729,11 @@ fn handle_control(
                 );
                 return;
             }
+            // 对齐 Mac / Remote Buddy：按住的语音快捷键必须等到排队尾音真正排空
+            // 之后才松开，避免“说完立刻结束”时输入法提前收尾、截掉尾字或改走剪贴板。
+            // 排空失败路径由 abort_voice_session 负责释放，避免重复按键边沿。
+            release_voice_hold_hotkey(send_input, held_hotkey);
+            release_virtual_hid_hold_async(held_virtual_hid, "stream_stopped");
             if let Err(error) = pipeline.complete_drain(generation) {
                 lock(state).last_error = Some(error.to_string());
                 crate::ime_switch::finish_voice_session_now(*active_ime_epoch);

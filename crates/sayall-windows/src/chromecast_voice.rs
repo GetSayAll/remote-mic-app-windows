@@ -203,6 +203,27 @@ impl ChromecastVoiceArbiter {
         Some(self.finish(ChromecastVoiceEnd::Cancelled))
     }
 
+    /// 静默看门狗强制收尾：合成一次不属于连按防抖的物理松键手势。
+    fn arm_forced_release(&mut self) {
+        if !self.recognition_open {
+            return;
+        }
+        match self.gesture.as_mut() {
+            Some(gesture) => {
+                gesture.recognition_was_open_at_down = true;
+                gesture.within_latch_grace = false;
+            }
+            None => {
+                self.gesture = Some(Gesture {
+                    began_at: Instant::now(),
+                    recognition_was_open_at_down: true,
+                    within_latch_grace: false,
+                });
+            }
+        }
+        self.is_latched = false;
+    }
+
     fn finish(&mut self, end: ChromecastVoiceEnd) -> ChromecastStopOutcome {
         self.recognition_open = false;
         self.is_latched = false;
@@ -414,6 +435,17 @@ impl ChromecastVoiceRuntime {
             }
             _ => ChromecastStartOutcome::Unsupported,
         }
+    }
+
+    /// 静默看门狗兜底：把当前持续收音准备成一次合法物理松键，使随后合成的
+    /// `AUDIO_STOP(00 02)` 走正常 Stop 收尾（关闭精确流、释放按键、回眸存档），
+    /// 而不是中断式 abort。
+    pub fn prepare_silence_stop(&mut self) -> bool {
+        if !self.is_managed_interaction() || !self.arbiter.recognition_open() {
+            return false;
+        }
+        self.arbiter.arm_forced_release();
+        true
     }
 
     pub fn on_stream_stopped(&mut self, now: Instant, reason: u8) -> ChromecastStopOutcome {
@@ -748,6 +780,40 @@ mod tests {
                 end: ChromecastVoiceEnd::ToggleSecondTap,
             }
         );
+    }
+
+    #[test]
+    fn silence_stop_arms_normal_toggle_stop_without_physical_release() {
+        let (mut runtime, now) = ready_runtime();
+        let _ = runtime.on_stream_start(now, 0x03, 0x0C);
+        let release = now + Duration::from_millis(100);
+        assert!(matches!(
+            runtime.on_stream_stopped(release, 0x02),
+            ChromecastStopOutcome::Latch { .. }
+        ));
+        let due = runtime.next_deadline().expect("settle deadline");
+        assert_eq!(
+            runtime.poll_due(due),
+            Some(ChromecastTimerAction::WriteMicrophoneOpen)
+        );
+        assert_eq!(
+            runtime.on_open_write_result(due, true),
+            ChromecastOpenWriteOutcome::WaitingResponse
+        );
+        let grant_at = due + Duration::from_millis(40);
+        assert!(runtime.try_consume_host_stream_grant(grant_at, 0x0D));
+        assert!(runtime.recognition_open());
+        assert!(runtime.prepare_silence_stop());
+        let outcome = runtime.on_stream_stopped(grant_at + Duration::from_secs(1), 0x02);
+        assert!(matches!(
+            outcome,
+            ChromecastStopOutcome::Stop {
+                end: ChromecastVoiceEnd::ToggleSecondTap,
+                ..
+            }
+        ));
+        assert!(!runtime.recognition_open());
+        assert!(!runtime.prepare_silence_stop());
     }
 
     #[test]

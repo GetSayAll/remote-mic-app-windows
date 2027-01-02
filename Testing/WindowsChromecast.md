@@ -93,4 +93,12 @@
 ## 新款 A3 结束语音条偶尔要按多次（2027-01-02，2.0.49 真机日志）
 
 - **现象**：新款 A3 结束语音输入时偶尔按一次语音键停不掉语音条，需要再按。2.0.49 日志两次（08:20:30、08:22:08~12）：停止按压后远端音频立即停止，但 `AUDIO_STOP(00 02)` 通知未收到（`voice_session action=abort reason=audio_stall ... note=stop_not_received`），旧 8 秒看门狗才收尾；期间 `DuplicatePhysical` 分支还会重置 `last_voice_audio_at`，反复按会继续延长语音条。
-- **修复**：`voice_audio_stall_timeout` 按模型分流：Chromecast 进入流式后首帧前 1.8s、收到过音频后 1.0s 无音频即触发收尾；`DuplicatePhysical` 不再重置 `last_voice_audio_at`。小米/其他型号保持 8s 窗口。新增单测 `chromecast_stall_timeout_shortens_after_audio_starts`；真机复验 deferred。
+- **对照参考实现（2027-01-02）**：
+  - Mac 端 SayAll（`ChromecastAudioClient` / `BridgeAppModel`）与 Remote Buddy 都在「音频排空完成后」才松开按住说话快捷键，Remote Buddy 还在松键前追加约 160ms 尾静音，避免说完立刻结束时输入法截尾或改走剪贴板。
+  - Remote Buddy 的音频静默看门狗默认 **2 秒**（Mac/Windows 同值）；触发后走正常停流（发送 MIC_CLOSE、结束会话），不是失败式中止；其 G9N9N/A3 智能切换模式在第二次按下 `AUDIO_START(0x03)` 时直接进入关闭流程，不依赖 `AUDIO_STOP`。
+  - Mac 端与 Remote Buddy 均不申请 Windows 的 `ThroughputOptimized` 连接参数，因此没有 Windows 专属的四链路抢占问题；Windows 仍由 `RemoteThroughputPolicy` 处理。
+- **修复**：
+  - `voice_audio_stall_timeout` 按模型分流：Chromecast 进入流式后首帧前 1.8s、收到过音频后 1.0s 无音频即触发；`DuplicatePhysical` 不再重置 `last_voice_audio_at`；小米/其他型号保持 8s 窗口。
+  - 静默超时不再走失败式 abort：`ChromecastVoiceRuntime::prepare_silence_stop` 合成合法物理松键，`handle_control(&[0x00, 0x02])` 走正常 Stop 收尾（精确关流、释放按键、回眸存档、正常 `voice_stopped`），对齐 Remote Buddy 的「看门狗触发正常停流」。
+  - `PipelineOutput::StreamStopped` 改为排空队列音频（并在停流前追加 160ms 尾静音）后才释放快捷键；日志顺序变为 `audio_session finish completed` 之后才 `chord_release`。
+  - 新增单测 `chromecast_stall_timeout_shortens_after_audio_starts`、`silence_stop_arms_normal_toggle_stop_without_physical_release`；真机复验 deferred。

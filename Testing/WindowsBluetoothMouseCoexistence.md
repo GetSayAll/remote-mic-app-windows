@@ -50,3 +50,4 @@
     - 任一 Chromecast 语音在最早信号（物理按下 / 非托管流开始）时发布 `source=chromecast_voice active=true`，小米 worker 立即 `Close` 释放回默认；Chromecast 停流（`ChromecastStopOutcome::Stop`，早于音频排空）立即发布 `active=false`，小米 worker 马上重新申请 `12/0/200`。
     - Chromecast 语音处理、D2、按键映射不变；`SAYALL_BLE_THROUGHPUT=0` 仍可禁用小米请求做 A/B。
   - 探针证据（2027-01-02，四链路）：Xiaomi `12/0/200` 时 A0 默认/`Balanced(48/0/400)` 分别只有 206/214/242 帧；释放 Xiaomi 后 A0 恢复 379~389 帧（约 50 帧/秒、16k）满速；小米释放回默认需要约 0.3~0.7 秒，重新申请生效约 4~7 秒（因此 Chromecast 停流后立即发起申请）。
+  - 对照 Mac 端与 Remote Buddy：两者都不使用 Windows `RequestPreferredConnectionParameters`（CoreBluetooth/WinRT 默认参数），多遥控器统一由单语音 owner 仲裁（Remote Buddy 每台一个 transport + 共享 `VoiceSessionArbiter`；Mac 单 `bluetoothVoiceActive`，前一会话排空期间新会话排队）。Windows 的四链路调度冲突是 `ThroughputOptimized` 特有；保留 `RemoteThroughputPolicy` 的“Chromecast 默认、小米常驻高吞吐、Chromecast 语音期间释放并立即恢复”策略，与参考实现的单 owner 原则一致。

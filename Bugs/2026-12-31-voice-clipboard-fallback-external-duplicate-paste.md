@@ -32,3 +32,4 @@
 ## 2027-01-02 决定：不恢复自动粘贴
 
 - 用户明确要求不重新启用自动粘贴，避免再次引入双份上屏/重复粘贴风险；2.0.50 撤销条件化自动粘贴尝试，保持只记录 `voice_clipboard_fallback outcome=skipped target=test_box|external reason=auto_paste_disabled` 诊断，不补发 Ctrl+V。
+- 对照 Mac 端与 Remote Buddy：两者均不替输入法自动补 Ctrl+V/Cmd+V；共同点是**语音快捷键在音频排空后才松开**（Remote Buddy 另加约 160ms 尾静音）。2.0.50 对齐该时序：`PipelineOutput::StreamStopped` 先 `audio.finish_session` 排空（含 160ms 尾静音），再 `release_voice_hold_hotkey` / 释放虚拟 HID；用于缓解“说完立刻结束输入时输入法把结果撤回并改放剪贴板”的现场问题，同时保持自动粘贴停用。真机复验 deferred。
