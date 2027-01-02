@@ -6568,7 +6568,6 @@ fn handle_control(
                 matches!(attempt_tool, Some(VoiceInputTool::Other))
                     && !typeless_tool
                     && attempt_hotkey.is_some(),
-                transcript_capture.insertion_probe(),
             );
             if let Err(error) = audio.begin_session(generation) {
                 gatt_note(format!(
