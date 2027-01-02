@@ -5154,7 +5154,8 @@ fn read_connection_parameters(device: &BluetoothLEDevice) -> ConnectionParameter
 /// 2027-01-02 真机 A/B：旧款 A3 掉到 ~6.6 帧/秒的根因是 Windows 实际切到
 /// ThroughputOptimized（12/0/200）——应用内合成开流前约 0.4 秒仍为默认
 /// 10/79/1000 时接近满速，窗口事件切到 12/0/200 后立刻掉速；探针下默认参数
-/// 也满速。Chromecast 已不请求该偏好（见 `throughput_request_for_model`），
+/// 也满速。Chromecast 与小米连接建立阶段均不持久请求该偏好；小米改为
+/// 语音开流期间临时申请（见 `BleSession::request_voice_throughput`）。
 /// 此日志只做只读观察；不要为低速率再重发或 Close 参数请求。
 fn log_voice_connection_parameters(session: &Option<BleSession>, trigger: &'static str, dev: &str) {
     let Some(active) = session.as_ref() else {
@@ -5181,9 +5182,9 @@ fn connection_parameters_short(observation: ConnectionParametersObservation) -> 
     }
 }
 
-/// 连接参数 A/B 诊断开关（2026-11-30 现场）：
-/// 默认仍请求 `ThroughputOptimized`；设为 `0|false|off|no` 时改为使用
-/// Windows/遥控器默认参数，用来验证 15 ms / 2 s 超时是否加速了这支遥控器掉链。
+/// 连接参数 A/B 诊断开关（2026-11-30 现场；2027-01-02 起控制语音期临时请求）：
+/// 默认在小米语音开流期间申请 `ThroughputOptimized`；设为 `0|false|off|no`
+/// 时跳过该申请，改用 Windows/遥控器默认参数。
 const BLE_THROUGHPUT_ENV: &str = "SAYALL_BLE_THROUGHPUT";
 /// GATT 会话维持 A/B 诊断开关：默认关闭；设为 `1|true|on|yes` 时对本次
 /// ATVV 会话打开 `GattSession.MaintainConnection`，验证空闲断链是否由
@@ -5212,12 +5213,6 @@ fn maintain_connection_enabled_from(value: Option<&str>) -> bool {
     env_switch_enabled(value)
 }
 
-fn throughput_request_for_model(model: RemoteModel) -> bool {
-    // 旧款 A3 在 ThroughputOptimized（12/0/200）下语音掉到 ~6.6 帧/秒；
-    // Chromecast 默认连接参数下 A3/A0 均满速，对齐 Mac 不请求该偏好。
-    model != RemoteModel::Chromecast
-}
-
 fn throughput_request_enabled() -> bool {
     throughput_request_enabled_from(std::env::var(BLE_THROUGHPUT_ENV).ok().as_deref())
 }
@@ -5241,6 +5236,10 @@ fn ble_diagnostic_policy_note() -> String {
             "default"
         }
     )
+}
+
+fn voice_throughput_applies_to_model(model: RemoteModel) -> bool {
+    model != RemoteModel::Chromecast
 }
 
 fn connection_params_request_note(connection_generation: u64) -> String {
@@ -5511,7 +5510,8 @@ fn stream_id_token(id: Option<u8>) -> String {
 ///   对 240B 帧跳过关闭；现在 `poll_due` 已保证物理手势进行中延后 `MIC_OPEN`，
 ///   关闭本身必须恢复，不能再按帧长跳过。
 /// - 旧款 A3 2.0.44 的 6~7 帧/秒掉速曾被误归因于此；2027-01-02 A/B 证实
-///   真正原因是 ThroughputOptimized（12/0/200）偏好，见 `throughput_request_for_model`。
+///   真正原因是 ThroughputOptimized（12/0/200）偏好；Chromecast 已不请求，
+///   小米仅在语音期间临时申请。
 fn close_chromecast_streams(
     session: &mut Option<BleSession>,
     pipeline: &AtvvVoicePipeline,
@@ -5884,6 +5884,7 @@ fn handle_control(
                 *transcript_pending_started = true;
             }
             if let Some(session) = session {
+                session.request_voice_throughput("mic_open");
                 if let Err(error) = session
                     .request_microphone_open(capabilities.version, capabilities.selected_codec)
                 {
@@ -5960,6 +5961,7 @@ fn handle_control(
                 .is_some_and(|active| active.model == RemoteModel::Chromecast);
             if let Some(session) = session {
                 session.microphone_opened = true;
+                session.request_voice_throughput("voice_start");
             }
             // 排定 MIC_EXTEND 续期节拍：遥控器固件只给约 5-6 秒免费音频窗口，
             // 未续期即停止推流（RC003 长按实测掐断，RC001 短按不触窗）。
@@ -6404,6 +6406,7 @@ fn handle_control(
             if let Some(session) = session {
                 session.microphone_opened = false;
                 session.host_microphone_opened = false;
+                session.release_voice_throughput("voice_stop");
                 session.audio_epoch.fetch_add(1, Ordering::AcqRel);
                 if session.model == RemoteModel::Chromecast {
                     session.chromecast_voice.reset_stream_state();
@@ -6671,6 +6674,7 @@ fn abort_voice_session(
     }
     if let Some(connected) = session.as_mut() {
         connected.audio_epoch.fetch_add(1, Ordering::AcqRel);
+        connected.release_voice_throughput("session_aborted");
         if connected.model == RemoteModel::Chromecast {
             connected.chromecast_voice.reset_stream_state();
         }
@@ -7297,6 +7301,90 @@ impl BleSession {
         ));
     }
 
+    /// 语音开流期间临时申请 ThroughputOptimized（只用于非 Chromecast，如小米）。
+    /// 连接建立时不持久持有：小米常驻 12/0/200 会在四链路共存时抢走 A0/旧款 A3
+    /// 的适配器调度（2027-01-02 真机：A0 50→27 帧/秒；改成默认 10/49/500 后
+    /// A0 满速 50 帧/秒）。语音结束/中止/清理时立即 Close，恢复默认参数。
+    fn request_voice_throughput(&mut self, trigger: &'static str) {
+        if !voice_throughput_applies_to_model(self.model) || self.params_request.is_some() {
+            return;
+        }
+        if !throughput_request_enabled() {
+            gatt_note(format!(
+                "conn_params phase=skipped reason=disabled_by_env mode=throughput_optimized trigger={trigger} connection_generation={}",
+                self.connection_generation
+            ));
+            return;
+        }
+        let generation = self.connection_generation;
+        match BluetoothLEPreferredConnectionParameters::ThroughputOptimized() {
+            Ok(parameters) => match self
+                .device
+                .RequestPreferredConnectionParameters(&parameters)
+            {
+                Ok(request) => {
+                    let ok = matches!(
+                        request.Status(),
+                        Ok(windows::Devices::Bluetooth::BluetoothLEPreferredConnectionParametersRequestStatus::Success)
+                    );
+                    if ok {
+                        self.params_request = Some(request);
+                        gatt_note(format!(
+                            "conn_params phase=requested mode=throughput_optimized trigger={trigger} connection_generation={generation}"
+                        ));
+                        gatt_note(connection_params_request_note(generation));
+                    } else {
+                        let _ = request.Close();
+                        gatt_note(format!(
+                            "conn_params phase=completed terminal_result=unavailable result=unavailable error_domain=bluetooth error_code=request_failed reason=request_status trigger={trigger} connection_generation={generation} retryable=true mode=throughput_optimized"
+                        ));
+                    }
+                }
+                Err(error) => {
+                    gatt_note(format!(
+                        "{} trigger={trigger} connection_generation={generation}",
+                        conn_params_failure_note(ConnParamsFailure::RequestFailed {
+                            hresult: error.code().0 as u32,
+                        })
+                    ));
+                }
+            },
+            Err(error) => {
+                let build = windows_version::OsVersion::current().build;
+                let hresult = error.code().0 as u32;
+                let failure = if build < 22000 {
+                    ConnParamsFailure::Unsupported { build, hresult }
+                } else {
+                    ConnParamsFailure::PresetFailed { build, hresult }
+                };
+                gatt_note(format!(
+                    "{} trigger={trigger} connection_generation={generation}",
+                    conn_params_failure_note(failure)
+                ));
+            }
+        }
+    }
+
+    fn release_voice_throughput(&mut self, trigger: &'static str) {
+        if !voice_throughput_applies_to_model(self.model) {
+            return;
+        }
+        let Some(request) = self.params_request.take() else {
+            return;
+        };
+        match request.Close() {
+            Ok(()) => gatt_note(format!(
+                "conn_params phase=released terminal_result=submitted source={trigger} connection_generation={} effective=unknown",
+                self.connection_generation
+            )),
+            Err(error) => gatt_note(format!(
+                "conn_params phase=released terminal_result=failed source={trigger} connection_generation={} error_domain=bluetooth error_code=close_failed hresult=0x{:08X}",
+                self.connection_generation,
+                error.code().0 as u32
+            )),
+        }
+    }
+
     fn connect(
         device_id: &str,
         sender: Sender<WorkerMessage>,
@@ -7432,71 +7520,16 @@ impl BleSession {
             !name.is_empty(),
             link_status_token(pending.device().ConnectionStatus().ok())
         ));
-        // 历史策略：为遥控器请求高吞吐连接参数。2026-09-07 的 RC001
-        // 送达率实验发生在 Windows 10 build 19041；该 API 在该版本不可用，
-        // 因而不能把旧实验的变化归因于本请求。Windows 11（22000+）起
-        // 可用；请求成功也不代表链路实际采用了该参数，须看读回日志。
-        // 旧宿主调用失败时沿用默认参数，不阻断连接。
-        // 2026-11-30 A/B：`SAYALL_BLE_THROUGHPUT=0` 跳过请求，用默认参数对照
-        // “15 ms / 2 s 超时是否加速这支遥控器掉链”。
-        //
-        // Chromecast 不请求：2027-01-02 真机 A/B，旧款 A3 在 Windows 实际切到
-        // ThroughputOptimized（12/0/200）后语音帧从满速 ~30 帧/秒掉到 ~6.6 帧/秒，
-        // 默认参数（10/79/1000）下满速；新款 A3 / A0 默认参数（16/10/1000）也满速。
-        // Mac 端不请求该参数，此处对齐 Mac；小米 RC001/RC003 仍保留请求。
-        let params_request = if !throughput_request_for_model(inferred_model) {
-            gatt_note(format!(
-                "conn_params phase=skipped reason=chromecast_default connection_generation={connection_generation}"
-            ));
-            None
-        } else if !throughput_request_enabled() {
-            gatt_note(format!(
-                "conn_params phase=skipped reason=disabled_by_env mode=throughput_optimized connection_generation={connection_generation}"
-            ));
-            None
-        } else {
-            gatt_note(format!(
-                "conn_params phase=requested mode=throughput_optimized connection_generation={connection_generation}"
-            ));
-            match BluetoothLEPreferredConnectionParameters::ThroughputOptimized() {
-                Ok(parameters) => match pending
-                    .device()
-                    .RequestPreferredConnectionParameters(&parameters)
-                {
-                    Ok(request) => {
-                        gatt_note(connection_params_request_note(connection_generation));
-                        Some(request)
-                    }
-                    Err(error) => {
-                        // 第二层：构造成功、请求被拒。落 HRESULT 以便定位是谁拒绝
-                        // （此前 `Err(_)` 直接丢弃，只剩一句无法归因的话）。
-                        gatt_note(format!(
-                            "{} connection_generation={connection_generation}",
-                            conn_params_failure_note(ConnParamsFailure::RequestFailed {
-                                hresult: error.code().0 as u32,
-                            })
-                        ));
-                        None
-                    }
-                },
-                Err(error) => {
-                    // 旧版 Windows 的版本门禁与新版系统的真实调用失败必须分开。
-                    let build = windows_version::OsVersion::current().build;
-                    let hresult = error.code().0 as u32;
-                    let failure = if build < 22000 {
-                        ConnParamsFailure::Unsupported { build, hresult }
-                    } else {
-                        ConnParamsFailure::PresetFailed { build, hresult }
-                    };
-                    gatt_note(format!(
-                        "{} connection_generation={connection_generation}",
-                        conn_params_failure_note(failure)
-                    ));
-                    None
-                }
-            }
-        };
-        pending.params_request = params_request;
+        // 连接建立阶段不再为任何遥控器持久申请高吞吐参数：
+        // - Chromecast 默认参数（旧款 A3 在 12/0/200 下语音掉到 ~6.6 帧/秒；
+        //   A0 在同链路的 12/0/200 竞争下也会掉到 ~7–9k）。
+        // - 小米持久 12/0/200 会在四台遥控器共存时抢走 A0/旧款 A3 的调度，
+        //   因此改为仅在小米语音开流期间临时申请（`request_voice_throughput`）。
+        // `SAYALL_BLE_THROUGHPUT=0` 仍可禁用这段语音期请求做 A/B。
+        gatt_note(format!(
+            "conn_params phase=skipped reason=voice_scoped_default inferred_model={inferred_model:?} connection_generation={connection_generation}"
+        ));
+        pending.params_request = None;
         // 型号只用于界面显示：**不在 `service_discovery` 之前做 GATT 查询**。
         // 2026-11-01 用户日志：断链状态下 Namespace 0x180A 的查询每次都要等满
         // 5 秒超时，取消后紧接着发现 ATVV 服务，导致每次重连先白耗 5 秒，
@@ -11349,11 +11382,11 @@ mod tests {
     }
 
     #[test]
-    fn chromecast_uses_default_connection_parameters() {
-        assert!(!throughput_request_for_model(RemoteModel::Chromecast));
-        assert!(throughput_request_for_model(RemoteModel::Rc001));
-        assert!(throughput_request_for_model(RemoteModel::Rc003));
-        assert!(throughput_request_for_model(RemoteModel::Unknown));
+    fn voice_throughput_request_is_limited_to_non_chromecast() {
+        assert!(!voice_throughput_applies_to_model(RemoteModel::Chromecast));
+        assert!(voice_throughput_applies_to_model(RemoteModel::Rc001));
+        assert!(voice_throughput_applies_to_model(RemoteModel::Rc003));
+        assert!(voice_throughput_applies_to_model(RemoteModel::Unknown));
     }
 
     #[test]

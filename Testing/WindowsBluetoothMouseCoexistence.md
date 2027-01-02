@@ -36,6 +36,12 @@
   - 启动时 `voice_priority ... hid_count=3` 并 3 次 `apply preset=throughput`；当时这 3 个“BLE HID 设备”其实是**未在应用内连接、但系统 HOGP 仍在线**的遥控器（旧款 A3、A0、小米），不是鼠标键盘。它们与 ATVV 语音共用同一条 BLE 链路，因此被连带切到 `12/0/200`。
   - A0 于 06:20:27 连接时应用日志虽为 `conn_params phase=skipped reason=chromecast_default`，Windows 读回仍是 `12/0/200`；随后 5 次 A0 语音全部 `rate_hz=8258~9607` degraded。
   - 06:23:26 四支遥控器均已在应用内连接后，`voice_priority ... hid_count=0` 触发 3 次 `restore`；A0 实测连接参数回到默认 `12/32/500`，06:24:04 下一次 A0 语音立刻 `rate_hz=14836` full（452 帧 / 9.75s）。
-- **根因**：`voice_priority::connected_hid_devices` 只按 `remote_target::addresses()` 排除已在应用内连接的遥控器地址；尚未在应用内连接的遥控器 HOGP HID 接口会被当成普通 BLE 键鼠，应用 ThroughputOptimized 预设并污染其语音链路。
-- **修复**：`connected_hid_devices` 按 Windows BLE 设备名排除所有已知遥控器（`is_supported_remote_name` 或 `remote_model_from_name != Unknown`，覆盖 Chromecast Remote / 小米遥控器 2 / 2 Pro / ARN9 及名称缺失后的 `BluetoothLEDevice.Name` 兜底）；只对真正的非遥控器 BLE 键鼠保留语音优先逻辑。新增单测 `voice_priority_skips_all_remote_hid_names`。
-- **影响边界**：仅改 `voice_priority` 的候选过滤，不改遥控器 ATVV 连接参数、语音处理、D2 或按键映射；A0/旧款 A3 走 Chromecast 默认参数，小米仍由 `BleSession` 申请 `ThroughputOptimized`。
+- **根因（第一层）**：`voice_priority::connected_hid_devices` 只按 `remote_target::addresses()` 排除已在应用内连接的遥控器地址；尚未在应用内连接的遥控器 HOGP HID 接口会被当成普通 BLE 键鼠，应用 ThroughputOptimized 预设并污染其语音链路。
+- **2.0.47 复测与第二层根因**：排除遥控器 HOGP 后 A0 仍 `rate_hz=7754/6080/7630/7011` degraded，此时 A0 已是默认 `12/32/500`、`voice_priority` 候选为 0；同一时段小米常驻 `12/0/200`。四链路探针复现：
+  - 小米 `12/0/200`：A0 206 帧 / 7.59s（约 27 帧/秒、8.7k samples/s）degraded；给 A0 请求 `Balanced` 也只 211 帧。
+  - 小米默认 `10/49/500`：其余三支不变，A0 381 帧 / 7.59s（约 50 帧/秒、16k samples/s）full；旧款 A3 同步恢复满速。
+  - 结论：**小米持久持有 `ThroughputOptimized` 会在四链路共存时抢走 A0/旧款 A3 的适配器调度**；2.0.46 日志里 Xiaomi 被 restore 回默认 `10/49/500` 后 A0 立刻 14.8k full 也是同一现象。
+- **修复**：
+  - `connected_hid_devices` 按 Windows BLE 设备名排除全部已知遥控器（`is_supported_remote_name` 或 `remote_model_from_name != Unknown`，覆盖 Chromecast Remote / 小米遥控器 2 / 2 Pro / ARN9，并补 `BluetoothLEDevice.Name` 兜底）；只对真正的非遥控器 BLE 键鼠保留语音优先逻辑。
+  - 连接建立阶段不再为任何遥控器持久申请 `ThroughputOptimized`（记录 `conn_params phase=skipped reason=voice_scoped_default`）；Chromecast 始终默认参数；小米在 ATVV 语音开流（`StreamStarted`/`MicrophoneOpened`）期间临时 `request_voice_throughput` 并持有，`StreamStopped`/中止/清理时 `release_voice_throughput` Close 回默认。
+- **影响边界**：ChromeCast 语音处理、D2、按键映射不变；小米语音期间仍用 `12/0/200`，空闲用系统默认 `10/49/500`；`SAYALL_BLE_THROUGHPUT=0` 仍可禁用语音期请求做 A/B。新增单测 `voice_priority_skips_all_remote_hid_names`、`voice_throughput_request_is_limited_to_non_chromecast`。
