@@ -240,11 +240,8 @@ fn rc003_inference_allowed_from(models: &[Option<crate::RemoteModel>]) -> bool {
         .all(|model| rc003_etw_address_eligible(*model))
 }
 
-/// D2 改绑只允许活动设备是 RC003（或无活动信息/启动过渡态）；活动设备是
-/// 其它已知型号时 fail-open，避免把非 RC003 遥控器的 HID 接口改绑。
-fn d2_rebind_model_allows(active: Option<crate::RemoteModel>) -> bool {
-    !matches!(active, Some(model) if model != crate::RemoteModel::Rc003)
-}
+/// D2 改绑目标由 `ble::d2_rebind_target_address` 决定（见该函数注释：
+/// 活动设备切到 Chromecast/RC001 时仍保持唯一在线 RC003 目标，避免改绑抖动）。
 
 /// 生产地址来源（Phase 3）：环境变量（门禁）优先，否则用应用已连接的遥控器
 /// 地址集合（`remote_target`，随 BLE 会话发布/清除）。动态求值——BLE 会话
@@ -2083,10 +2080,15 @@ fn run_pipeline(
         }
         // D2 改绑只跟随 ETW 真正接管派发且敏感日志配置已生效；未接管或未生效时
         // 让采集器保持/恢复原生键盘，避免改绑态下断键。
-        // 多遥控器（2026-12-24）：D2 改绑只针对当前活动的 RC003；活动设备是
-        // Chromecast/RC001 时 fail-open，避免把非 RC003 设备改绑。
-        // 无活动会话信息（None：测试/仅 RC003 场景）时保持旧行为。
-        let d2_model_allows = d2_rebind_model_allows(crate::ble::active_remote_model());
+        // 多遥控器（2026-12-24）：D2 目标由 `d2_rebind_target_address` 固定到
+        // RC003（活动切到 Chromecast 时仍保持唯一在线 RC003 的目标不抖动），
+        // 避免活动设备切换触发约 1.3–1.8 秒的恢复/改绑打断首按 RightAlt。
+        let d2_model_allows = match crate::ble::active_remote_model() {
+            Some(crate::RemoteModel::Chromecast) | Some(crate::RemoteModel::Rc001) => {
+                crate::ble::d2_rebind_target_address().is_some()
+            }
+            _ => true,
+        };
         let d2_owner = if d2_model_allows {
             owner.current()
         } else {
@@ -3193,16 +3195,6 @@ mod tests {
             expected_rc003_addresses_from(&entries),
             vec![two_rc003, other_rc003]
         );
-    }
-
-    #[test]
-    fn d2_rebind_model_gate_fails_open_for_non_rc003_remotes() {
-        use crate::RemoteModel;
-        assert!(d2_rebind_model_allows(None));
-        assert!(d2_rebind_model_allows(Some(RemoteModel::Rc003)));
-        assert!(!d2_rebind_model_allows(Some(RemoteModel::Rc001)));
-        assert!(!d2_rebind_model_allows(Some(RemoteModel::Chromecast)));
-        assert!(!d2_rebind_model_allows(Some(RemoteModel::Unknown)));
     }
 
     #[test]

@@ -154,3 +154,4 @@
 - 2.0.45 曾为 broker 虚拟键盘按住增加 WASAPI 读端探测：按下后等待最多 1200ms；超时则释放 RightAlt、间隔 70ms 重按一次并缓存 300 秒 unresponsive。
 - 真机 2.0.45 日志（小米 RC003）：首按 `voice_ime_probe session=5 path=broker_alt outcome=unresponsive elapsed_ms=1209 action=retry_once` → 41.063 释放 → 41.160 重按；首次实际动作被拖到按下后约 1.35 秒，且释放重按会打断输入法冷启动/切换，用户观察为第一、二次都拉不起语音条，第三次才成功。第二次起因 unresponsive 缓存直接跳过探测，反而恢复即时按下。
 - 结论：该探测把“按下即注入、按住直到松键”的实时语义改成了带超时的等待/释放/重按，违反用户实际输入法响应节拍。2.0.46 已整体移除探测与重试，恢复按下即 `chord_press`、松键/停流即 `chord_release`；`ime_capture_probe` 只保留给 SendInput 自定义组合键的既有回退探测。
+- 同时发现首个小米语音按不响的另一根因：多遥控器下语音开始会切换活动设备，旧款 D2 许可随活动型号从 Chromecast 恢复/改绑，D2 服务日志实测 rebind/restore 需要约 1.3–1.8 秒（如 2.0.44 首按 18:24:04.234 → rebind 完成 18:24:05.676；2.0.45 首按 04:23:39.806 → rebind 完成 04:23:41.616），期间合成的 RightAlt 丢失。2.0.46 起 `d2_rebind_target_address` 在活动设备是 Chromecast/RC001 但仅一支 RC003 在线时仍稳定指向该 RC003，不再随语音开始反复 restore/rebind；多支 RC003 无法唯一确定时仍 fail-open。

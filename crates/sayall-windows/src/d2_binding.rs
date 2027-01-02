@@ -401,7 +401,7 @@ fn wait_pipe(name: &str) -> windows::Win32::Foundation::HANDLE {
 /// 在线遥控器的连接帧。
 #[cfg(windows)]
 fn intent_greeting(d2_rebind_allowed: &AtomicBool) -> Vec<u8> {
-    let active_address = crate::ble::active_remote_address();
+    let d2_target = crate::ble::d2_rebind_target_address();
     let live = crate::ble::live_remote_sessions();
     let casts: Vec<u64> = live
         .iter()
@@ -411,7 +411,7 @@ fn intent_greeting(d2_rebind_allowed: &AtomicBool) -> Vec<u8> {
     let remotes: Vec<u64> = live.iter().map(|(address, _)| *address).collect();
     intent_greeting_for(
         d2_rebind_allowed.load(Ordering::Relaxed),
-        active_address,
+        d2_target,
         &casts,
         &remotes,
     )
@@ -420,11 +420,11 @@ fn intent_greeting(d2_rebind_allowed: &AtomicBool) -> Vec<u8> {
 #[cfg(windows)]
 fn intent_greeting_for(
     d2_rebind_allowed: bool,
-    active_address: Option<u64>,
+    d2_target_address: Option<u64>,
     cast_addresses: &[u64],
     remote_addresses: &[u64],
 ) -> Vec<u8> {
-    let d2_address = d2_rebind_allowed.then_some(active_address).flatten();
+    let d2_address = d2_rebind_allowed.then_some(d2_target_address).flatten();
     let format_address = |address: Option<u64>| match address {
         Some(address) => format!("{address:012X}"),
         None => String::new(),

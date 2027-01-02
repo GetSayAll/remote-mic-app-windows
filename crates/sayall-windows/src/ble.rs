@@ -8332,6 +8332,48 @@ pub fn live_remote_sessions() -> Vec<(u64, RemoteModel)> {
         .collect()
 }
 
+/// D2 改绑目标：不能随「语音开始切活动设备」在 Chromecast 与唯一 RC003 之间
+/// 反复恢复/改绑（D2 改绑实测约 1.3–1.8 秒，期间首按合成的 RightAlt 会丢失，
+/// 表现为小米语音第一次拉不起）。活动设备是 Chromecast/RC001 时，只要在线
+/// RC003 恰好一支，就继续把它作为 D2 目标保持稳定；多支 RC003 无法唯一确定
+/// 时仍 fail-open。
+pub(crate) fn d2_rebind_target_from(
+    active_address: Option<u64>,
+    active_model: Option<RemoteModel>,
+    live: &[(u64, RemoteModel)],
+) -> Option<u64> {
+    match active_model {
+        Some(RemoteModel::Rc003) => active_address,
+        Some(RemoteModel::Chromecast) | Some(RemoteModel::Rc001) => {
+            let mut rc003 = live
+                .iter()
+                .filter(|(_, model)| *model == RemoteModel::Rc003)
+                .map(|(address, _)| *address);
+            let first = rc003.next()?;
+            rc003.next().is_none().then_some(first)
+        }
+        Some(RemoteModel::Unknown) | None => active_address,
+    }
+}
+
+pub fn d2_rebind_target_address() -> Option<u64> {
+    let live = LIVE_REMOTE_ADDRESSES
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let active_address = active_address_from(live.as_slice());
+    let active_model = active_address.and_then(|address| {
+        live.iter()
+            .find(|session| session.address == address)
+            .map(|session| session.model)
+    });
+    let sessions: Vec<(u64, RemoteModel)> = live
+        .iter()
+        .map(|session| (session.address, session.model))
+        .collect();
+    drop(live);
+    d2_rebind_target_from(active_address, active_model, &sessions)
+}
+
 fn note_remembered_remote_address(address: u64) {
     let address = address & 0xFFFF_FFFF_FFFF;
     if address == 0 {
@@ -9597,6 +9639,52 @@ impl Drop for WinRtApartment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn d2_rebind_target_stays_on_sole_rc003_when_active_switches_to_cast() {
+        let cast = 0xAAAA_0000_0001;
+        let rc003 = 0xBBBB_0000_0002;
+        let rc001 = 0xCCCC_0000_0003;
+        let live = vec![
+            (cast, RemoteModel::Chromecast),
+            (rc003, RemoteModel::Rc003),
+            (rc001, RemoteModel::Rc001),
+        ];
+        assert_eq!(
+            d2_rebind_target_from(Some(cast), Some(RemoteModel::Chromecast), &live),
+            Some(rc003)
+        );
+        assert_eq!(
+            d2_rebind_target_from(Some(rc003), Some(RemoteModel::Rc003), &live),
+            Some(rc003)
+        );
+        assert_eq!(
+            d2_rebind_target_from(Some(rc001), Some(RemoteModel::Rc001), &live),
+            Some(rc003)
+        );
+        let only_cast = vec![(cast, RemoteModel::Chromecast)];
+        assert_eq!(
+            d2_rebind_target_from(Some(cast), Some(RemoteModel::Chromecast), &only_cast),
+            None
+        );
+        let two_rc003 = vec![
+            (cast, RemoteModel::Chromecast),
+            (rc003, RemoteModel::Rc003),
+            (0xDDDD_0000_0004, RemoteModel::Rc003),
+        ];
+        assert_eq!(
+            d2_rebind_target_from(Some(cast), Some(RemoteModel::Chromecast), &two_rc003),
+            None
+        );
+        assert_eq!(
+            d2_rebind_target_from(None, None, &[(rc003, RemoteModel::Unknown)]),
+            None
+        );
+        assert_eq!(
+            d2_rebind_target_from(Some(cast), Some(RemoteModel::Unknown), &live),
+            Some(cast)
+        );
+    }
 
     #[test]
     fn voice_gain_logs_once_per_session_and_on_value_changes() {
