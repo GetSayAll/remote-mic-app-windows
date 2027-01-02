@@ -89,3 +89,8 @@
   - 独立探针排除：四台遥控器同时在线且全部 `12/0/200`、150 秒空闲订阅、GET_CAPS、电量/型号读取均不导致掉速；只有应用持久的 ThroughputOptimized 偏好实际落地后旧款 A3 掉速。
 - **根因**：Windows 把连接建立时申请的 `ThroughputOptimized` 实际应用为 `12/0/200`（15ms / latency 0）后，旧款 A3 固件把音频通知压到约 6.6 帧/秒；新款 A3/A0 不受影响。Mac 端（CoreBluetooth）从不请求该偏好，默认参数即可满速；Windows 此前对所有遥控器统一请求该参数。
 - **修复**：Chromecast 保持设备默认连接参数（日志 `conn_params phase=skipped reason=policy_managed`），避免旧款 A3 在 `12/0/200` 下掉到约 6.6 帧/秒；小米 RC001/RC003 由跨设备策略常驻持有 `ThroughputOptimized`（`RemoteThroughputPolicy`），仅在任一 Chromecast 语音（物理按下到停流）期间释放、结束后立即重新申请，避免常驻 `12/0/200` 与 Chromecast 语音同时抢适配器调度（详情与探针证据见 `WindowsBluetoothMouseCoexistence.md`）。`chromecast_voice` 状态机与物理流精确关闭逻辑不变。
+
+## 新款 A3 结束语音条偶尔要按多次（2027-01-02，2.0.49 真机日志）
+
+- **现象**：新款 A3 结束语音输入时偶尔按一次语音键停不掉语音条，需要再按。2.0.49 日志两次（08:20:30、08:22:08~12）：停止按压后远端音频立即停止，但 `AUDIO_STOP(00 02)` 通知未收到（`voice_session action=abort reason=audio_stall ... note=stop_not_received`），旧 8 秒看门狗才收尾；期间 `DuplicatePhysical` 分支还会重置 `last_voice_audio_at`，反复按会继续延长语音条。
+- **修复**：`voice_audio_stall_timeout` 按模型分流：Chromecast 进入流式后首帧前 1.8s、收到过音频后 1.0s 无音频即触发收尾；`DuplicatePhysical` 不再重置 `last_voice_audio_at`。小米/其他型号保持 8s 窗口。新增单测 `chromecast_stall_timeout_shortens_after_audio_starts`；真机复验 deferred。

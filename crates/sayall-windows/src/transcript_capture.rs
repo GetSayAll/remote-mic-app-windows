@@ -7,7 +7,7 @@
 //! - 测试可以注入假快照，不需要真实遥控器或 Windows UIA。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
@@ -186,6 +186,54 @@ impl ApplicationAllowList {
     }
 }
 
+/// 最近一次语音会话在目标输入框里的文字落点状态：
+/// - Unobserved：未启用捕获 / 前台不在允许列表 / 尚无可判定基线；
+/// - Absent：基线已建立，但输入框没有保留任何插入文字（含 IME 预览后撤回）；
+/// - Present：输入框里已观察到并保留了候选文字（直接上屏）。
+///
+/// 剪贴板兜底只允许在 `Absent` 时补发一次粘贴；`Present` 说明输入法已经
+/// 直接上屏，再贴会重复（2026-12-31 双份上屏事故），`Unobserved` 时保守跳过。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldInsertionState {
+    Unobserved,
+    Absent,
+    Present,
+}
+
+const FIELD_INSERTION_UNOBSERVED: u8 = 0;
+const FIELD_INSERTION_ABSENT: u8 = 1;
+const FIELD_INSERTION_PRESENT: u8 = 2;
+
+#[derive(Clone, Debug, Default)]
+pub struct FieldInsertionProbe {
+    state: Arc<AtomicU8>,
+}
+
+impl FieldInsertionProbe {
+    fn new() -> Self {
+        Self {
+            state: Arc::new(AtomicU8::new(FIELD_INSERTION_UNOBSERVED)),
+        }
+    }
+
+    fn set(&self, state: FieldInsertionState) {
+        let value = match state {
+            FieldInsertionState::Unobserved => FIELD_INSERTION_UNOBSERVED,
+            FieldInsertionState::Absent => FIELD_INSERTION_ABSENT,
+            FieldInsertionState::Present => FIELD_INSERTION_PRESENT,
+        };
+        self.state.store(value, Ordering::SeqCst);
+    }
+
+    pub fn state(&self) -> FieldInsertionState {
+        match self.state.load(Ordering::SeqCst) {
+            FIELD_INSERTION_ABSENT => FieldInsertionState::Absent,
+            FIELD_INSERTION_PRESENT => FieldInsertionState::Present,
+            _ => FieldInsertionState::Unobserved,
+        }
+    }
+}
+
 /// 基线快照：目标应用 + 焦点身份 + 全文。全文只在内存中使用。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaptureSnapshot {
@@ -327,6 +375,7 @@ struct Pending {
     ended_at_ms: Option<i64>,
     deadline: Instant,
     last_error: Option<SnapshotError>,
+    insertion: FieldInsertionProbe,
 }
 
 struct Active {
@@ -343,6 +392,7 @@ struct Active {
     last_shape: Option<TextChangeShape>,
     cleared_reads: usize,
     last_read_error: Option<SnapshotError>,
+    insertion: FieldInsertionProbe,
 }
 
 pub struct TranscriptCaptureRuntime {
@@ -352,6 +402,7 @@ pub struct TranscriptCaptureRuntime {
     allowed: ApplicationAllowList,
     active_recording_application: Arc<Mutex<Option<String>>>,
     recording: crate::voice_recording::VoiceRecordingRuntime,
+    insertion: FieldInsertionProbe,
     join: Option<JoinHandle<()>>,
 }
 
@@ -371,6 +422,8 @@ impl TranscriptCaptureRuntime {
         let sink: Arc<Mutex<Option<Sink>>> = Arc::new(Mutex::new(None));
         let allowed = ApplicationAllowList::default();
         let active_recording_application = Arc::new(Mutex::new(None));
+        let insertion = FieldInsertionProbe::new();
+        let worker_insertion = insertion.clone();
         let (sender, receiver) = channel();
         let worker_enabled = Arc::clone(&enabled);
         let worker_sink = Arc::clone(&sink);
@@ -385,6 +438,7 @@ impl TranscriptCaptureRuntime {
                     worker_sink,
                     worker_allowed,
                     timings,
+                    worker_insertion,
                 );
             })
             .ok();
@@ -395,8 +449,13 @@ impl TranscriptCaptureRuntime {
             allowed,
             active_recording_application,
             recording: crate::voice_recording::VoiceRecordingRuntime::new(),
+            insertion,
             join,
         }
+    }
+
+    pub fn insertion_probe(&self) -> FieldInsertionProbe {
+        self.insertion.clone()
     }
 
     /// 共用给平台快照提供者的允许列表句柄（读文字前预检）。
@@ -596,6 +655,7 @@ fn run_worker(
     sink: Arc<Mutex<Option<Sink>>>,
     allowed: ApplicationAllowList,
     timings: CaptureTimings,
+    insertion: FieldInsertionProbe,
 ) {
     let mut generation = 0u64;
     let mut pending: Option<Pending> = None;
@@ -614,6 +674,7 @@ fn run_worker(
             }) => {
                 settle_before_next_begin(&mut active, &sink, &allowed);
                 pending = None;
+                insertion.set(FieldInsertionState::Unobserved);
                 if !enabled.load(Ordering::SeqCst) {
                     log("transcript_capture action=begin phase=completed result=skipped reason=feature_disabled");
                     continue;
@@ -632,6 +693,7 @@ fn run_worker(
                     ended_at_ms: None,
                     deadline: Instant::now() + timings.initial_snapshot_timeout,
                     last_error: None,
+                    insertion: insertion.clone(),
                 };
                 let mut abandon = false;
                 match provider.snapshot() {
@@ -651,6 +713,7 @@ fn run_worker(
                                 snapshot.text.chars().count()
                             ));
                             next.baseline = Some(snapshot);
+                            next.insertion.set(FieldInsertionState::Absent);
                         }
                     }
                     Err(SnapshotError::NotAllowed) => {
@@ -771,6 +834,7 @@ fn run_worker(
                                 snapshot.text.chars().count()
                             ));
                             next.baseline = Some(snapshot);
+                            next.insertion.set(FieldInsertionState::Absent);
                             if next.ended_at_ms.is_some() && next.session_id.is_some() {
                                 activate(&mut pending, &mut active, &timings);
                             }
@@ -824,6 +888,7 @@ fn run_worker(
                             // 非空候选；连续两次确认，避免 IME 中间态误判。
                             session.cleared_reads += 1;
                             if session.cleared_reads == 1 {
+                                session.insertion.set(FieldInsertionState::Absent);
                                 log(&format!(
                                     "transcript_capture action=change phase=completed result=cleared reason=returned_to_baseline generation={} application_key={} baseline_chars={} current_chars={}",
                                     session.generation,
@@ -853,6 +918,7 @@ fn run_worker(
                         // 有候选时保存最后一次真实插入；没有候选时直接放弃。
                         session.cleared_reads += 1;
                         if session.cleared_reads == 1 {
+                            session.insertion.set(FieldInsertionState::Absent);
                             log(&format!(
                                 "transcript_capture action=change phase=completed result=cleared reason=placeholder_or_empty generation={} application_key={} baseline_chars={} current_chars={}",
                                 session.generation,
@@ -929,6 +995,7 @@ fn run_worker(
                             session.stable_text = Some(current.text.clone());
                             session.stable_since = Some(Instant::now());
                             session.accepted_text = Some(change.new_text);
+                            session.insertion.set(FieldInsertionState::Present);
                         } else if let Some(stable_since) = session.stable_since {
                             if stable_since.elapsed() >= timings.stable_duration {
                                 settle_active(&mut active, &sink, &allowed, "stable");
@@ -1005,6 +1072,7 @@ fn activate(pending: &mut Option<Pending>, active: &mut Option<Active>, timings:
         last_shape: None,
         cleared_reads: 0,
         last_read_error: None,
+        insertion: next.insertion,
     });
 }
 
@@ -1043,6 +1111,16 @@ fn settle_active(
     reason: &'static str,
 ) {
     let Some(session) = active.take() else { return };
+    if matches!(
+        reason,
+        "cleared_after_candidate" | "cleared_before_candidate"
+    ) {
+        session.insertion.set(FieldInsertionState::Absent);
+    } else if session.accepted_text.is_some() {
+        session.insertion.set(FieldInsertionState::Present);
+    } else if reason == "policy_revoked" {
+        session.insertion.set(FieldInsertionState::Unobserved);
+    }
     if !allowed.contains_application_key(&session.baseline.application_key) {
         log(&format!(
             "transcript_capture action=cancel phase=completed reason=policy_revoked generation={} application_key={}",
@@ -1118,6 +1196,12 @@ fn settle_active(
 }
 
 fn cancel_state(pending: &mut Option<Pending>, active: &mut Option<Active>, reason: &str) {
+    if let Some(next) = pending.as_ref() {
+        next.insertion.set(FieldInsertionState::Unobserved);
+    }
+    if let Some(session) = active.as_ref() {
+        session.insertion.set(FieldInsertionState::Unobserved);
+    }
     if pending.take().is_some() || active.take().is_some() {
         log(&format!(
             "transcript_capture action=cancel phase=completed reason={reason}"
@@ -1326,6 +1410,37 @@ mod tests {
         assert_eq!(captured.session_id, "session-1");
         assert_eq!(captured.application_name, "Chrome");
         assert_eq!(captured.source, TranscriptSource::BluetoothRemote);
+    }
+
+    #[test]
+    fn insertion_probe_tracks_absent_present_and_cleared() {
+        let (runtime, state, receiver) = fake_runtime("旧草稿", "旧草稿");
+        let probe = runtime.insertion_probe();
+        runtime.begin_pending(1_000);
+        runtime.bind_session("session-probe".to_owned());
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while probe.state() != FieldInsertionState::Absent && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(probe.state(), FieldInsertionState::Absent);
+
+        state.lock().unwrap().current = "旧草稿今天见。".to_owned();
+        runtime.finish_session(2_000);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while probe.state() != FieldInsertionState::Present && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(probe.state(), FieldInsertionState::Present);
+
+        state.lock().unwrap().current = "旧草稿".to_owned();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while probe.state() != FieldInsertionState::Absent && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(probe.state(), FieldInsertionState::Absent);
+        // 撤回后仍保留最后一次候选用于回眸存档。
+        let captured = wait_for_capture(&receiver).expect("capture after clear");
+        assert_eq!(captured.text, "今天见。");
     }
 
     #[test]
@@ -1592,6 +1707,7 @@ mod tests {
             last_shape: None,
             cleared_reads: 0,
             last_read_error: None,
+            insertion: FieldInsertionProbe::new(),
         });
         settle_active(&mut active, &sink, &allow, "stable");
         assert!(active.is_none());

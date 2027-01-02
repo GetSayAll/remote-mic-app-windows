@@ -181,6 +181,24 @@ const MICROPHONE_EXTEND_INTERVAL: Duration = Duration::from_millis(2500);
 /// 取 8 秒而不是 5 秒：覆盖冷启动后首个音频帧到达较慢的现场，同时仍能在
 /// 用户明显感到“卡住”之前释放键盘。正常会话的首帧在 1 秒内到达。
 const VOICE_AUDIO_STALL_TIMEOUT: Duration = Duration::from_secs(8);
+/// Chromecast 语音流已开始推流后的静默上限：遥控器停流但 `AUDIO_STOP(00 02)`
+/// 通知丢失时（新款 A3 2.0.49 真机 08:20:30 / 08:22:12 两次只停音频不发停止包），
+/// 1 秒无音频即收尾，避免语音条停在界面上逼用户反复按语音键。
+const CHROMECAST_VOICE_SILENCE_STALL_TIMEOUT: Duration = Duration::from_millis(1000);
+/// Chromecast 冷启动后到首帧音频的宽限（独立于上面的静默上限，避免开流慢误杀）。
+const CHROMECAST_VOICE_START_STALL_TIMEOUT: Duration = Duration::from_millis(1800);
+
+fn voice_audio_stall_timeout(model: Option<RemoteModel>, has_audio: bool) -> Duration {
+    if model == Some(RemoteModel::Chromecast) {
+        if has_audio {
+            CHROMECAST_VOICE_SILENCE_STALL_TIMEOUT
+        } else {
+            CHROMECAST_VOICE_START_STALL_TIMEOUT
+        }
+    } else {
+        VOICE_AUDIO_STALL_TIMEOUT
+    }
+}
 /// 本次按下将走的注入路径（与下方 `chord_press` 分支条件严格同源；供日志与单测，
 /// 避免日志判据与分支判据各写一遍后漂移）。
 fn press_path(has_hotkey: bool) -> &'static str {
@@ -2514,8 +2532,12 @@ fn worker_loop(
     let mut disconnect_loop = DisconnectLoopDetector::new();
 
     loop {
+        let stall_timeout = voice_audio_stall_timeout(
+            session.as_ref().map(|active| active.model),
+            active_voice_samples > 0,
+        );
         let voice_stall_deadline = if pipeline.state() == VoiceSessionState::Streaming {
-            last_voice_audio_at.map(|last| last + VOICE_AUDIO_STALL_TIMEOUT)
+            last_voice_audio_at.map(|last| last + stall_timeout)
         } else {
             None
         };
@@ -2713,7 +2735,7 @@ fn worker_loop(
                             pipeline.state(),
                             last_voice_audio_at,
                             now,
-                            VOICE_AUDIO_STALL_TIMEOUT,
+                            stall_timeout,
                         ) {
                             // STOP 通知丢失/链路半死：主动收尾，先释放按住说话
                             // 快捷键，绝不把 UI 和修饰键留给“下一次按下”去赌。
@@ -5812,7 +5834,8 @@ fn handle_control(
                     if let Some(active) = session.as_mut() {
                         active.audio_epoch.fetch_add(1, Ordering::AcqRel);
                     }
-                    *last_voice_audio_at = Some(now);
+                    // 不再重置 last_voice_audio_at：若上一轮 STOP 丢失后用户反复
+                    // 按语音键，每次重复按压不能无限推迟静默收尾。
                     *extend_deadline = Some(now + MICROPHONE_EXTEND_INTERVAL);
                     gatt_note(format!(
                         "cast_voice action=physical_down phase=duplicate stream={stream_id} dev={link_key}"
@@ -6545,6 +6568,7 @@ fn handle_control(
                 matches!(attempt_tool, Some(VoiceInputTool::Other))
                     && !typeless_tool
                     && attempt_hotkey.is_some(),
+                transcript_capture.insertion_probe(),
             );
             if let Err(error) = audio.begin_session(generation) {
                 gatt_note(format!(
@@ -11204,6 +11228,26 @@ mod tests {
             now,
             timeout
         ));
+    }
+
+    #[test]
+    fn chromecast_stall_timeout_shortens_after_audio_starts() {
+        assert_eq!(
+            voice_audio_stall_timeout(Some(RemoteModel::Chromecast), false),
+            CHROMECAST_VOICE_START_STALL_TIMEOUT
+        );
+        assert_eq!(
+            voice_audio_stall_timeout(Some(RemoteModel::Chromecast), true),
+            CHROMECAST_VOICE_SILENCE_STALL_TIMEOUT
+        );
+        assert_eq!(
+            voice_audio_stall_timeout(Some(RemoteModel::Rc003), true),
+            VOICE_AUDIO_STALL_TIMEOUT
+        );
+        assert_eq!(
+            voice_audio_stall_timeout(None, true),
+            VOICE_AUDIO_STALL_TIMEOUT
+        );
     }
 
     #[test]

@@ -28,3 +28,13 @@
   - `cargo check --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation` passed。
   - `deferred`：新版本安装包真机复验（同款输入法外部应用语音只上屏一次；外部应用与测试框出现 `outcome=skipped target=…` 诊断行、不再补发 Ctrl+V；直接上屏路径不受影响）。
 - 隐私检查：只含时间戳、会话号、布尔与计数、通用事件名；不含用户文字、输入法名、窗口身份、个人路径或设备身份。
+
+## 2027-01-02 条件化恢复（2.0.50，四遥控器 2.0.49 真机日志）
+
+- 现象：A0 多次出现「要手动复制、没有直接上屏」，其他遥控器偶尔也有，集中在说完话立刻结束输入时。2.0.49 日志（08:17:00 / 08:17:39 A0、08:20:04 旧款 A3、08:22:58 小米）：
+  - IME 先写入预览（`transcript_capture action=change result=candidate reason=continuous_insertion inserted_chars=27~35`），约 130ms 后撤回（`result=cleared reason=returned_to_baseline`）；
+  - 随后约 1.2~1.6 秒剪贴板出现文本，记录 `voice_clipboard_fallback outcome=skipped target=external reason=auto_paste_disabled`；直接上屏成功的会话没有剪贴板变化行。
+- 修复：回眸捕获 worker 维护 `FieldInsertionProbe`（`Unobserved` / `Absent` / `Present`）：
+  - 基线建立→`Absent`；接受候选插入→`Present`；输入框回到基线/占位/空→`Absent`；会话结束按最后状态保留（`stable`/`accepted` 为 `Present`，`cleared_*` 为 `Absent`），下一次语音开始重置 `Unobserved`。
+  - `voice_clipboard_paste::watch` 发现剪贴板 Unicode 文本后再等 350ms 复核同一前台/焦点窗口与探针状态：外部应用且 `Absent` → 经服务虚拟键盘（失败回退 SendInput）补发一次 Ctrl+V、记 `outcome=pasted target=external delivery=...`；`Present` → 跳过记 `reason=already_inserted`（防 2.0.7 双份上屏）；`Unobserved` → 保守跳过记 `reason=insertion_unobserved`；无线麦自身测试框仍只记 `reason=auto_paste_disabled`。
+  - 新增单测：`insertion_probe_tracks_absent_present_and_cleared`、`clipboard_fallback_pastes_only_when_target_field_is_confirmed_absent`；全量 `sayall-windows --lib` 974 passed / 0 failed / 26 ignored。真机复验 deferred。
