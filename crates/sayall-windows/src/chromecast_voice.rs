@@ -10,8 +10,15 @@ pub const CHROMECAST_PHYSICAL_RELEASED_REASON: u8 = 0x02;
 const LATCH_SETTLE_DELAY: Duration = Duration::from_millis(250);
 const OPEN_RETRY_DELAY: Duration = Duration::from_millis(50);
 const OPEN_RESPONSE_TIMEOUT: Duration = Duration::from_millis(400);
+/// 旧款 A3 默认 `10/79/1000` 下 `MIC_OPEN` 响应约 0.8–1.1 秒；0.4 秒重发会让多条
+/// `MIC_OPEN` 排队并被固件分别兑现成多条 `AUDIO_START`（额外流被误判为第二次点按）。
+/// 慢链路单独把等待窗口放到 1.5 秒（与宿主流确认窗口一致），避免并发重试。
+const SLOW_LINK_OPEN_RESPONSE_TIMEOUT: Duration = Duration::from_millis(1500);
 const HOST_STREAM_GRANT_WINDOW: Duration = Duration::from_millis(1500);
 const LATCH_GRACE: Duration = Duration::from_millis(600);
+/// 宿主持续流建立后的极短窗口内，同 `reason=0x03` 的额外 `AUDIO_START` 是慢链路
+/// 重试被固件分别兑现的宿主持续流，不应当成第二次物理点按。
+const HOST_STREAM_REPLACEMENT_WINDOW: Duration = Duration::from_millis(600);
 const MAX_OPEN_ATTEMPTS: u8 = 3;
 /// 按住说话松键后的固件回弹流：真机日志里 hold_release 后 12–43 ms 内会再发一条
 /// `AUDIO_START reason=0x03` 并很快 `AUDIO_STOP`（0–2 帧音频）。若按新手势处理，
@@ -47,6 +54,9 @@ pub enum ChromecastStartOutcome {
     DuplicatePhysical,
     /// 宿主 `MIC_OPEN` 换来的持续流已建立：只换流，不产生新的按键动作。
     HostStreamGranted,
+    /// 宿主流建立窗口内又来的额外宿主持续流（重试被固件分别兑现）：
+    /// 只替换宿主流，不产生第二次物理点按手势。
+    HostStreamReplaced { replaced_host: Option<u8> },
     /// 按住说话松键后的固件回弹流：不产生新手势/新会话，调用方直接忽略该流。
     BounceIgnored,
     /// 交互模型不受点按锁存支持；保留既有路径。
@@ -277,6 +287,9 @@ pub struct ChromecastVoiceRuntime {
     pending_latch: Option<PendingLatch>,
     last_open_written_at: Option<Instant>,
     last_hold_release_at: Option<Instant>,
+    slow_link: bool,
+    last_host_grant_at: Option<Instant>,
+    extra_host_stream_ids: Vec<u8>,
 }
 
 impl ChromecastVoiceRuntime {
@@ -294,6 +307,18 @@ impl ChromecastVoiceRuntime {
         }
         self.mode = mode;
         self.arbiter.set_mode(mode);
+    }
+
+    pub fn set_slow_link(&mut self, slow: bool) {
+        self.slow_link = slow;
+    }
+
+    fn open_response_timeout(&self) -> Duration {
+        if self.slow_link {
+            SLOW_LINK_OPEN_RESPONSE_TIMEOUT
+        } else {
+            OPEN_RESPONSE_TIMEOUT
+        }
     }
 
     pub fn mode(&self) -> ChromecastVoiceMode {
@@ -375,8 +400,51 @@ impl ChromecastVoiceRuntime {
         self.host_stream_id = Some(stream_id);
         self.host_requested_stream_open = true;
         self.stream_origin = ChromecastStreamOrigin::HostRequested;
+        self.last_host_grant_at = Some(now);
+        self.arbiter.latched_at = Some(now);
         let _ = self.arbiter.latch_resolved(true);
         true
+    }
+
+    /// 宿主流刚建立后的极短窗口内，若又收到 `reason=0x03` 的 `AUDIO_START`，
+    /// 它是慢链路重试被固件分别兑现的额外持续流；替换宿主流并记录旧流待关闭，
+    /// 不生成第二次物理点按手势。
+    pub fn try_replace_host_stream(
+        &mut self,
+        now: Instant,
+        reason: u8,
+        stream_id: u8,
+    ) -> Option<ChromecastStartOutcome> {
+        if !self.is_managed_interaction()
+            || self.mode != ChromecastVoiceMode::Toggle
+            || reason != CHROMECAST_PHYSICAL_PRESSED_REASON
+            || !self.arbiter.recognition_open()
+            || self.pending_latch.is_some()
+            || self.arbiter.is_tracking_gesture()
+            || !self.host_requested_stream_open
+        {
+            return None;
+        }
+        let granted_at = self.last_host_grant_at?;
+        if now.saturating_duration_since(granted_at) > HOST_STREAM_REPLACEMENT_WINDOW {
+            return None;
+        }
+        let replaced = self.host_stream_id.replace(stream_id);
+        if let Some(old) = replaced {
+            if old != stream_id && !self.extra_host_stream_ids.contains(&old) {
+                self.extra_host_stream_ids.push(old);
+            }
+        }
+        self.last_host_grant_at = Some(now);
+        self.physical_stream_id = None;
+        self.stream_origin = ChromecastStreamOrigin::HostRequested;
+        Some(ChromecastStartOutcome::HostStreamReplaced {
+            replaced_host: replaced.filter(|old| *old != stream_id),
+        })
+    }
+
+    pub fn take_extra_host_streams(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.extra_host_stream_ids)
     }
 
     pub fn on_stream_start(
@@ -431,6 +499,8 @@ impl ChromecastVoiceRuntime {
                 self.pending_latch = None;
                 self.last_open_written_at = None;
                 self.host_requested_stream_open = false;
+                self.last_host_grant_at = None;
+                self.extra_host_stream_ids.clear();
                 outcome
             }
             _ => ChromecastStartOutcome::Unsupported,
@@ -483,6 +553,7 @@ impl ChromecastVoiceRuntime {
                 });
                 self.last_open_written_at = None;
                 self.host_requested_stream_open = false;
+                self.last_host_grant_at = None;
                 ChromecastStopOutcome::Latch { close_physical }
             }
             Some(ChromecastStopOutcome::Stop { end, .. }) => {
@@ -495,6 +566,7 @@ impl ChromecastVoiceRuntime {
                 self.host_requested_stream_open = false;
                 self.pending_latch = None;
                 self.last_open_written_at = None;
+                self.last_host_grant_at = None;
                 self.stream_origin = ChromecastStreamOrigin::None;
                 ChromecastStopOutcome::Stop {
                     close_physical,
@@ -549,6 +621,7 @@ impl ChromecastVoiceRuntime {
         now: Instant,
         success: bool,
     ) -> ChromecastOpenWriteOutcome {
+        let timeout = self.open_response_timeout();
         let Some(pending) = self.pending_latch.as_mut() else {
             return ChromecastOpenWriteOutcome::Failed;
         };
@@ -561,9 +634,7 @@ impl ChromecastVoiceRuntime {
             if self.host_stream_id.is_none() {
                 self.host_stream_id = Some(0x00);
             }
-            pending.stage = PendingStage::WaitResponse {
-                due: now + OPEN_RESPONSE_TIMEOUT,
-            };
+            pending.stage = PendingStage::WaitResponse { due: now + timeout };
             ChromecastOpenWriteOutcome::WaitingResponse
         } else if pending.attempts >= MAX_OPEN_ATTEMPTS {
             self.pending_latch = None;
@@ -583,6 +654,7 @@ impl ChromecastVoiceRuntime {
         self.pending_latch = None;
         self.last_open_written_at = None;
         self.host_requested_stream_open = false;
+        self.last_host_grant_at = None;
         let _ = self.arbiter.latch_resolved(false);
         let ids = self.take_streams_for_close();
         self.reset_stream_state();
@@ -600,9 +672,15 @@ impl ChromecastVoiceRuntime {
                 ids.push(id);
             }
         }
+        for id in self.extra_host_stream_ids.drain(..) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
         self.pending_latch = None;
         self.last_open_written_at = None;
         self.host_requested_stream_open = false;
+        self.last_host_grant_at = None;
         self.stream_origin = ChromecastStreamOrigin::None;
         ids
     }
@@ -617,6 +695,8 @@ impl ChromecastVoiceRuntime {
         self.host_requested_stream_open = false;
         self.pending_latch = None;
         self.last_open_written_at = None;
+        self.last_host_grant_at = None;
+        self.extra_host_stream_ids.clear();
         // 保留 last_hold_release_at：StreamStopped 处理后会调用本方法，而回弹流
         // 正好落在松键后的 150 ms 窗口内，清掉就拦不住了；过期时间戳自然失效。
     }
@@ -1060,5 +1140,114 @@ mod tests {
         );
         // 远端尚未回 AUDIO_START 就断连/中止：宿主申请的 stream 0 仍须被关闭。
         assert_eq!(runtime.take_streams_for_close(), vec![0x00]);
+    }
+
+    #[test]
+    fn slow_link_latch_waits_longer_before_mic_open_retry() {
+        let (mut runtime, now) = ready_runtime();
+        runtime.set_slow_link(true);
+        runtime.on_stream_start(now, 0x03, 0x0C);
+        let release = now + Duration::from_millis(120);
+        assert!(matches!(
+            runtime.on_stream_stopped(release, 0x02),
+            ChromecastStopOutcome::Latch { .. }
+        ));
+        let settle = runtime.next_deadline().unwrap();
+        assert_eq!(
+            runtime.poll_due(settle),
+            Some(ChromecastTimerAction::WriteMicrophoneOpen)
+        );
+        assert_eq!(
+            runtime.on_open_write_result(settle, true),
+            ChromecastOpenWriteOutcome::WaitingResponse
+        );
+        assert_eq!(
+            runtime.poll_due(settle + OPEN_RESPONSE_TIMEOUT),
+            None,
+            "慢链路不能在 0.4 秒时提前重发 MIC_OPEN"
+        );
+        assert_eq!(
+            runtime.poll_due(settle + SLOW_LINK_OPEN_RESPONSE_TIMEOUT - Duration::from_millis(1)),
+            None
+        );
+        assert_eq!(
+            runtime.poll_due(settle + SLOW_LINK_OPEN_RESPONSE_TIMEOUT),
+            Some(ChromecastTimerAction::WriteMicrophoneOpen)
+        );
+    }
+
+    #[test]
+    fn extra_host_stream_after_grant_replaces_host_stream_without_second_tap() {
+        let (mut runtime, now) = ready_runtime();
+        runtime.on_stream_start(now, 0x03, 0x0C);
+        let release = now + Duration::from_millis(120);
+        assert!(matches!(
+            runtime.on_stream_stopped(release, 0x02),
+            ChromecastStopOutcome::Latch { .. }
+        ));
+        let due = runtime.next_deadline().unwrap();
+        assert_eq!(
+            runtime.poll_due(due),
+            Some(ChromecastTimerAction::WriteMicrophoneOpen)
+        );
+        assert_eq!(
+            runtime.on_open_write_result(due, true),
+            ChromecastOpenWriteOutcome::WaitingResponse
+        );
+        let grant_at = due + Duration::from_millis(40);
+        assert!(runtime.try_consume_host_stream_grant(grant_at, 0x29));
+        let duplicate_at = grant_at + Duration::from_millis(25);
+        assert_eq!(
+            runtime.try_replace_host_stream(duplicate_at, 0x03, 0x2A),
+            Some(ChromecastStartOutcome::HostStreamReplaced {
+                replaced_host: Some(0x29)
+            })
+        );
+        assert!(!runtime.is_tracking_gesture());
+        assert!(runtime.recognition_open());
+        assert!(runtime.host_stream_is_open());
+        assert_eq!(runtime.keepalive_stream_id(0x2A), 0x00);
+
+        let second_down = duplicate_at + Duration::from_secs(2);
+        assert_eq!(
+            runtime.on_stream_start(second_down, 0x03, 0x2B),
+            ChromecastStartOutcome::SustainedSecondPress
+        );
+        let second_up = second_down + Duration::from_millis(100);
+        assert_eq!(
+            runtime.on_stream_stopped(second_up, 0x02),
+            ChromecastStopOutcome::Stop {
+                close_physical: Some(0x2B),
+                close_host: Some(0x2A),
+                end: ChromecastVoiceEnd::ToggleSecondTap,
+            }
+        );
+        assert_eq!(runtime.take_extra_host_streams(), vec![0x29]);
+    }
+
+    #[test]
+    fn extra_host_stream_outside_replacement_window_is_real_second_tap() {
+        let (mut runtime, now) = ready_runtime();
+        runtime.on_stream_start(now, 0x03, 0x0C);
+        let _ = runtime.on_stream_stopped(now + Duration::from_millis(100), 0x02);
+        let due = runtime.next_deadline().unwrap();
+        assert_eq!(
+            runtime.poll_due(due),
+            Some(ChromecastTimerAction::WriteMicrophoneOpen)
+        );
+        assert_eq!(
+            runtime.on_open_write_result(due, true),
+            ChromecastOpenWriteOutcome::WaitingResponse
+        );
+        assert!(runtime.try_consume_host_stream_grant(due + Duration::from_millis(40), 0x29));
+        let late = due
+            + Duration::from_millis(40)
+            + HOST_STREAM_REPLACEMENT_WINDOW
+            + Duration::from_millis(1);
+        assert_eq!(runtime.try_replace_host_stream(late, 0x03, 0x2C), None);
+        assert_eq!(
+            runtime.on_stream_start(late, 0x03, 0x2C),
+            ChromecastStartOutcome::SustainedSecondPress
+        );
     }
 }

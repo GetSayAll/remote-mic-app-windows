@@ -191,6 +191,20 @@ const CHROMECAST_VOICE_START_STALL_TIMEOUT: Duration = Duration::from_millis(180
 /// `MIC_OPEN` 锁存协商才恢复音频（2.0.49 实测 `[04 03 02 56]` 在首按后 1.34s
 /// 到达）；期间只有零散物理流帧，不能按普通静默 1 秒超时误杀。
 const CHROMECAST_VOICE_LATCH_STALL_TIMEOUT: Duration = Duration::from_millis(2000);
+/// 旧款 A3 默认链路 `10/79/1000`（latency_events=79），`MIC_OPEN` 响应约 0.8–1.1 秒；
+/// 新款 A3 `16/10/1000`、A0 `10/49/500` 不在阈值内，仍保持 0.4 秒重试节奏。
+const CHROMECAST_SLOW_LINK_LATENCY_EVENTS: u16 = 60;
+
+fn connection_latency_events(device: &BluetoothLEDevice) -> Option<u16> {
+    match read_connection_parameters(device) {
+        ConnectionParametersObservation::Observed { latency_events, .. } => Some(latency_events),
+        _ => None,
+    }
+}
+
+fn slow_chromecast_latency(latency_events: Option<u16>) -> bool {
+    latency_events.is_some_and(|latency| latency >= CHROMECAST_SLOW_LINK_LATENCY_EVENTS)
+}
 
 fn voice_audio_stall_timeout(
     model: Option<RemoteModel>,
@@ -5856,6 +5870,11 @@ fn handle_control(
                         .try_consume_host_stream_grant(now, stream_id)
                     {
                         ChromecastStartOutcome::HostStreamGranted
+                    } else if let Some(outcome) = active
+                        .chromecast_voice
+                        .try_replace_host_stream(now, reason, stream_id)
+                    {
+                        outcome
                     } else {
                         active
                             .chromecast_voice
@@ -5872,6 +5891,14 @@ fn handle_control(
                     gatt_note(format!(
                         "cast_voice action=physical_down stream={stream_id} mode={mode} dev={link_key}"
                     ));
+                    let slow_link = slow_chromecast_latency(
+                        session
+                            .as_ref()
+                            .and_then(|active| connection_latency_events(&active.device)),
+                    );
+                    if let Some(active) = session.as_mut() {
+                        active.chromecast_voice.set_slow_link(slow_link);
+                    }
                     sync_chromecast_voice_policy(session);
                 }
                 ChromecastStartOutcome::SustainedSecondPress => {
@@ -5918,6 +5945,23 @@ fn handle_control(
                         ));
                         sync_chromecast_voice_policy(session);
                     }
+                    return;
+                }
+                ChromecastStartOutcome::HostStreamReplaced { replaced_host } => {
+                    log_voice_connection_parameters(session, "cast_host_stream", link_key);
+                    if let Err(error) = pipeline.switch_stream(stream_id) {
+                        lock(state).last_error = Some(error.to_string());
+                    } else {
+                        if let Some(active) = session.as_mut() {
+                            active.audio_epoch.fetch_add(1, Ordering::AcqRel);
+                        }
+                        *last_voice_audio_at = Some(now);
+                        *extend_deadline = Some(now + MICROPHONE_EXTEND_INTERVAL);
+                    }
+                    gatt_note(format!(
+                        "cast_voice action=host_stream_replaced stream={stream_id} replaced={} dev={link_key}",
+                        stream_id_token(replaced_host)
+                    ));
                     return;
                 }
                 ChromecastStartOutcome::BounceIgnored => {
@@ -5980,10 +6024,18 @@ fn handle_control(
                     close_host,
                     end,
                 } => {
+                    let extra_hosts = session
+                        .as_mut()
+                        .map(|active| active.chromecast_voice.take_extra_host_streams())
+                        .unwrap_or_default();
                     close_chromecast_streams(
                         session,
                         pipeline,
-                        [close_physical, close_host].into_iter().flatten().collect(),
+                        [close_physical, close_host]
+                            .into_iter()
+                            .flatten()
+                            .chain(extra_hosts)
+                            .collect(),
                     );
                     gatt_note(format!(
                         "cast_voice action=stop reason={} duration_ms={duration_ms} close_physical={} close_host={} dev={link_key}",
@@ -11688,6 +11740,15 @@ mod tests {
         assert!(voice_throughput_applies_to_model(RemoteModel::Rc001));
         assert!(voice_throughput_applies_to_model(RemoteModel::Rc003));
         assert!(voice_throughput_applies_to_model(RemoteModel::Unknown));
+    }
+
+    #[test]
+    fn slow_chromecast_latency_matches_only_old_a3_default_link() {
+        assert!(slow_chromecast_latency(Some(79)));
+        assert!(!slow_chromecast_latency(Some(49)));
+        assert!(!slow_chromecast_latency(Some(32)));
+        assert!(!slow_chromecast_latency(Some(10)));
+        assert!(!slow_chromecast_latency(None));
     }
 
     #[test]
