@@ -98,7 +98,7 @@
   - Remote Buddy 的音频静默看门狗默认 **2 秒**（Mac/Windows 同值）；触发后走正常停流（发送 MIC_CLOSE、结束会话），不是失败式中止；其 G9N9N/A3 智能切换模式在第二次按下 `AUDIO_START(0x03)` 时直接进入关闭流程，不依赖 `AUDIO_STOP`。
   - Mac 端与 Remote Buddy 均不申请 Windows 的 `ThroughputOptimized` 连接参数，因此没有 Windows 专属的四链路抢占问题；Windows 仍由 `RemoteThroughputPolicy` 处理。
 - **修复**：
-  - `voice_audio_stall_timeout` 按模型分流：Chromecast 进入流式后首帧前 1.8s、收到过音频后 1.0s 无音频即触发；`DuplicatePhysical` 不再重置 `last_voice_audio_at`；小米/其他型号保持 8s 窗口。
+  - `voice_audio_stall_timeout` 按模型分流：Chromecast 进入流式后首帧前 1.8s、收到过音频后 1.0s 无音频即触发；**点按锁存等待期（`has_pending_latch`）宽限 2.0s**——2.0.50 真机旧款 A3 首按后约 1.3s 才收到锁存确认（`[04 03 02 56]`），1s 超时会在协商完成前误收尾，2s 宽限与 Remote Buddy 默认值一致；`DuplicatePhysical` 不再重置 `last_voice_audio_at`；小米/其他型号保持 8s 窗口。
   - 静默超时不再走失败式 abort：`ChromecastVoiceRuntime::prepare_silence_stop` 合成合法物理松键，`handle_control(&[0x00, 0x02])` 走正常 Stop 收尾（精确关流、释放按键、回眸存档、正常 `voice_stopped`），对齐 Remote Buddy 的「看门狗触发正常停流」。
   - `PipelineOutput::StreamStopped` 改为排空队列音频（并在停流前追加 160ms 尾静音）后才释放快捷键；日志顺序变为 `audio_session finish completed` 之后才 `chord_release`。
   - 新增单测 `chromecast_stall_timeout_shortens_after_audio_starts`、`silence_stop_arms_normal_toggle_stop_without_physical_release`；真机复验 deferred。

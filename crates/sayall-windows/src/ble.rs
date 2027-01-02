@@ -187,10 +187,20 @@ const VOICE_AUDIO_STALL_TIMEOUT: Duration = Duration::from_secs(8);
 const CHROMECAST_VOICE_SILENCE_STALL_TIMEOUT: Duration = Duration::from_millis(1000);
 /// Chromecast 冷启动后到首帧音频的宽限（独立于上面的静默上限，避免开流慢误杀）。
 const CHROMECAST_VOICE_START_STALL_TIMEOUT: Duration = Duration::from_millis(1800);
+/// Chromecast 点按锁存等待期宽限：旧款 A3 松键后要先经约 1.3 秒的
+/// `MIC_OPEN` 锁存协商才恢复音频（2.0.49 实测 `[04 03 02 56]` 在首按后 1.34s
+/// 到达）；期间只有零散物理流帧，不能按普通静默 1 秒超时误杀。
+const CHROMECAST_VOICE_LATCH_STALL_TIMEOUT: Duration = Duration::from_millis(2000);
 
-fn voice_audio_stall_timeout(model: Option<RemoteModel>, has_audio: bool) -> Duration {
+fn voice_audio_stall_timeout(
+    model: Option<RemoteModel>,
+    has_audio: bool,
+    chromecast_latch_pending: bool,
+) -> Duration {
     if model == Some(RemoteModel::Chromecast) {
-        if has_audio {
+        if chromecast_latch_pending {
+            CHROMECAST_VOICE_LATCH_STALL_TIMEOUT
+        } else if has_audio {
             CHROMECAST_VOICE_SILENCE_STALL_TIMEOUT
         } else {
             CHROMECAST_VOICE_START_STALL_TIMEOUT
@@ -2532,9 +2542,13 @@ fn worker_loop(
     let mut disconnect_loop = DisconnectLoopDetector::new();
 
     loop {
+        let chromecast_latch_pending = session.as_ref().is_some_and(|active| {
+            active.model == RemoteModel::Chromecast && active.chromecast_voice.has_pending_latch()
+        });
         let stall_timeout = voice_audio_stall_timeout(
             session.as_ref().map(|active| active.model),
             active_voice_samples > 0,
+            chromecast_latch_pending,
         );
         let voice_stall_deadline = if pipeline.state() == VoiceSessionState::Streaming {
             last_voice_audio_at.map(|last| last + stall_timeout)
@@ -11280,19 +11294,23 @@ mod tests {
     #[test]
     fn chromecast_stall_timeout_shortens_after_audio_starts() {
         assert_eq!(
-            voice_audio_stall_timeout(Some(RemoteModel::Chromecast), false),
+            voice_audio_stall_timeout(Some(RemoteModel::Chromecast), false, false),
             CHROMECAST_VOICE_START_STALL_TIMEOUT
         );
         assert_eq!(
-            voice_audio_stall_timeout(Some(RemoteModel::Chromecast), true),
+            voice_audio_stall_timeout(Some(RemoteModel::Chromecast), true, false),
             CHROMECAST_VOICE_SILENCE_STALL_TIMEOUT
         );
         assert_eq!(
-            voice_audio_stall_timeout(Some(RemoteModel::Rc003), true),
+            voice_audio_stall_timeout(Some(RemoteModel::Chromecast), true, true),
+            CHROMECAST_VOICE_LATCH_STALL_TIMEOUT
+        );
+        assert_eq!(
+            voice_audio_stall_timeout(Some(RemoteModel::Rc003), true, false),
             VOICE_AUDIO_STALL_TIMEOUT
         );
         assert_eq!(
-            voice_audio_stall_timeout(None, true),
+            voice_audio_stall_timeout(None, true, false),
             VOICE_AUDIO_STALL_TIMEOUT
         );
     }
