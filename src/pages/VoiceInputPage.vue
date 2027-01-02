@@ -254,6 +254,8 @@ async function selectVoiceInputTool(tool: VoiceInputTool): Promise<void> {
   }
   savingVoiceInputTool.value = false;
   if (previous !== tool) {
+    // 上一轮的音频降级结果属于旧工具，切换后先收起提示，等下一次语音结束再判断。
+    voiceAudioDegradedDismissed.value = true;
     cancelQuitTool();
     quitNotice.value = "";
     quitNoticeTool.value = null;

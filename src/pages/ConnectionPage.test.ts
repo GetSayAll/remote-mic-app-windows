@@ -1574,6 +1574,42 @@ describe("VB-CABLE first-launch guidance", () => {
     wrapper.unmount();
   });
 
+  it("最近一次语音不完整提示：切换语音输入工具后收起，下一次语音降级后再提示", async () => {
+    mocks.getVoiceInputTool.mockResolvedValue("vokie");
+    mocks.getVoiceHoldHotkey.mockResolvedValue({ keys: ["right_alt"] });
+    mocks.getVokieInstallation.mockResolvedValue({ installed: true, running: true });
+    mocks.getTypelessInstallation.mockResolvedValue({ installed: true, running: true });
+    const runtimeWithHealth = (voiceAudioHealth: ConnectionSnapshot["voiceAudioHealth"]) => ({
+      ...connectedRuntime,
+      platform: {
+        ...connectedRuntime.platform,
+        connection: { ...connectedRuntime.platform.connection, voiceAudioHealth },
+      },
+    });
+    const wrapper = mount(VoiceInputPage, {
+      props: { runtime: runtimeWithHealth("degraded") },
+    });
+    await flushPromises();
+    expect(wrapper.find(".voice-audio-callout").text()).toContain("最近一次语音可能不完整");
+
+    // 切到 Typeless：上一轮降级结果属于旧工具，提示收起。
+    await wrapper
+      .findAll(".tool-card")
+      .find((card) => card.text().includes("Typeless"))!
+      .trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".voice-audio-callout").exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("最近一次语音可能不完整");
+
+    // 新会话开始清空旧结果（unknown），下一次仍降级时重新提示。
+    await wrapper.setProps({ runtime: runtimeWithHealth("unknown") });
+    await flushPromises();
+    await wrapper.setProps({ runtime: runtimeWithHealth("degraded") });
+    await flushPromises();
+    expect(wrapper.find(".voice-audio-callout").text()).toContain("最近一次语音可能不完整");
+    wrapper.unmount();
+  });
+
 
   it("「语音输入工具」记住按键：切去 Vokie 再切回来恢复上次选择", async () => {
     mocks.getVoiceInputTool.mockResolvedValue("other");
