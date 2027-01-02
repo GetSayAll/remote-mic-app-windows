@@ -212,17 +212,6 @@ pub(crate) fn voice_hold_via_service(
         && crate::service_inject::should_escalate(target_integrity, gate_alive)
 }
 
-/// 实体设备级 Alt（broker_alt）首按后的输入法读端探测间隔与重试间隔。
-/// 无响应结论复用 `ime_capture_probe` 的 300 秒记忆，避免每次首按都等待。
-const BROKER_ALT_READER_RETRY_GAP: Duration = Duration::from_millis(70);
-
-fn broker_alt_reader_probe_enabled(
-    physical_path: Option<u16>,
-    remembered_unresponsive: bool,
-) -> bool {
-    physical_path.is_some() && !remembered_unresponsive
-}
-
 /// 其他工具自定义组合键在普通前台先走 SendInput；只有观察到输入法
 /// 打开录音会话才保持该路径（可保留实时转写），否则回退服务虚拟键盘。
 pub(crate) fn voice_capture_probe_needed(
@@ -735,9 +724,8 @@ mod voice_attempt_tests {
 #[cfg(test)]
 mod physical_voice_path_tests {
     use super::{
-        alt_key_label, alt_release_insurance_allowed, alt_vk_for_usage,
-        broker_alt_reader_probe_enabled, custom_alt_usage, physical_voice_path,
-        voice_capture_probe_needed, voice_hold_via_service,
+        alt_key_label, alt_release_insurance_allowed, alt_vk_for_usage, custom_alt_usage,
+        physical_voice_path, voice_capture_probe_needed, voice_hold_via_service,
     };
     use crate::send_input::{KeyChord, KeyCode};
     use sayall_core::settings::VoiceInputTool;
@@ -786,14 +774,6 @@ mod physical_voice_path_tests {
             physical_voice_path(Some(VoiceInputTool::Other), left.as_ref(), true),
             Some(0x00E2)
         );
-    }
-
-    #[test]
-    fn broker_reader_probe_skips_when_not_applicable_or_recently_unresponsive() {
-        assert!(broker_alt_reader_probe_enabled(Some(0x00E6), false));
-        assert!(broker_alt_reader_probe_enabled(Some(0x00E2), false));
-        assert!(!broker_alt_reader_probe_enabled(None, false));
-        assert!(!broker_alt_reader_probe_enabled(Some(0x00E6), true));
     }
 
     #[test]
@@ -5171,11 +5151,11 @@ fn read_connection_parameters(device: &BluetoothLEDevice) -> ConnectionParameter
 
 /// 语音开流/宿主持续流时只读连接参数留痕，不再重发偏好请求。
 ///
-/// 2027-01-02 真机结论（2.0.43/2.0.44）：Close/覆盖连接参数请求会让 Windows
-/// 立刻把链路恢复到默认低功耗参数；而旧款 A3 的 ~6 帧/秒掉速在参数保持
-/// 12/0/200 时仍然存在，真正原因是物理流未按精确 stream id 关闭，导致
-/// MIC_OPEN 没能建立宿主持续流（见 Chromecast MIC_CLOSE 策略，对齐 Mac）。
-/// 连接建立时申请一次 ThroughputOptimized 并持有到清理即可，语音路径不再扰动。
+/// 2027-01-02 真机 A/B：旧款 A3 掉到 ~6.6 帧/秒的根因是 Windows 实际切到
+/// ThroughputOptimized（12/0/200）——应用内合成开流前约 0.4 秒仍为默认
+/// 10/79/1000 时接近满速，窗口事件切到 12/0/200 后立刻掉速；探针下默认参数
+/// 也满速。Chromecast 已不请求该偏好（见 `throughput_request_for_model`），
+/// 此日志只做只读观察；不要为低速率再重发或 Close 参数请求。
 fn log_voice_connection_parameters(session: &Option<BleSession>, trigger: &'static str, dev: &str) {
     let Some(active) = session.as_ref() else {
         return;
@@ -5230,6 +5210,12 @@ fn throughput_request_enabled_from(value: Option<&str>) -> bool {
 
 fn maintain_connection_enabled_from(value: Option<&str>) -> bool {
     env_switch_enabled(value)
+}
+
+fn throughput_request_for_model(model: RemoteModel) -> bool {
+    // 旧款 A3 在 ThroughputOptimized（12/0/200）下语音掉到 ~6.6 帧/秒；
+    // Chromecast 默认连接参数下 A3/A0 均满速，对齐 Mac 不请求该偏好。
+    model != RemoteModel::Chromecast
 }
 
 fn throughput_request_enabled() -> bool {
@@ -5519,12 +5505,13 @@ fn stream_id_token(id: Option<u8>) -> String {
 
 /// 遥控器自行结束的物理流（HTT/PTT）必须用精确 stream id 补 `MIC_CLOSE`
 /// （对齐 Mac 端 ChromecastAudioClient 的 physical_close）：
-/// - 固件只在物理流真正关掉后才接受下一次 `MIC_OPEN`；漏发会让远端一直停在
-///   “助手键已按下”状态，后续锁存流退化为 6~7 帧/秒的稀疏流（旧款 A3 2.0.44
-///   真机：params=12/0/200 仍只有 3k 样本率），并出现收尾要多按几次。
+/// - 固件只认精确 stream id；漏发会让远端停在“助手键已按下”状态，
+///   下一次 `MIC_OPEN` 可能被静默忽略，并出现收尾要多按几次。
 /// - 2.0.16 曾因「物理流关闭 + 手势进行中补发 MIC_OPEN」组合导致无音频，改为
 ///   对 240B 帧跳过关闭；现在 `poll_due` 已保证物理手势进行中延后 `MIC_OPEN`，
 ///   关闭本身必须恢复，不能再按帧长跳过。
+/// - 旧款 A3 2.0.44 的 6~7 帧/秒掉速曾被误归因于此；2027-01-02 A/B 证实
+///   真正原因是 ThroughputOptimized（12/0/200）偏好，见 `throughput_request_for_model`。
 fn close_chromecast_streams(
     session: &mut Option<BleSession>,
     pipeline: &AtvvVoicePipeline,
@@ -6144,91 +6131,11 @@ fn handle_control(
                 let trigger = virtual_hid
                     .as_ref()
                     .expect("broker path requires a virtual HID trigger");
-                // 对齐 Mac 首按闭环恢复：合成 Alt 按下后如果目标输入法在预算内
-                // 没有打开新的 CABLE Output 录音会话（冷启动/刚切换输入法时常见），
-                // 松键再按一次，仅补救一次；无响应结论短暂记忆，避免每次干等。
-                let alt_probe_token = format!("alt-0x{alt_usage:04X}");
-                let alt_probe_enabled = broker_alt_reader_probe_enabled(
-                    Some(alt_usage),
-                    crate::ime_capture_probe::is_remembered_unresponsive(&alt_probe_token),
-                );
-                let probe_baseline = if alt_probe_enabled {
-                    crate::ime_capture_probe::active_external_capture_sessions()
-                } else {
-                    None
-                };
                 let mut hold_slot: Option<Box<dyn crate::phone_voice::VirtualHidHold>> = None;
                 let mut press_error: Option<String> = None;
                 match trigger.press_alt(alt_usage) {
                     Ok(hold) => hold_slot = Some(hold),
                     Err(error) => press_error = Some(error),
-                }
-                if hold_slot.is_some() {
-                    if let Some(baseline) = probe_baseline.as_deref() {
-                        let started = Instant::now();
-                        match crate::ime_capture_probe::wait_for_new_active_capture(
-                            baseline,
-                            IME_CAPTURE_PROBE_TIMEOUT,
-                        ) {
-                            Some(true) => {
-                                crate::ime_capture_probe::remember_responsive(&alt_probe_token);
-                                gatt_note(format!(
-                                    "voice_ime_probe session={session_id} path=broker_alt outcome=accepted elapsed_ms={}",
-                                    started.elapsed().as_millis()
-                                ));
-                            }
-                            Some(false) => {
-                                let elapsed_ms = started.elapsed().as_millis();
-                                crate::ime_capture_probe::remember_unresponsive(&alt_probe_token);
-                                gatt_note(format!(
-                                    "voice_ime_probe session={session_id} path=broker_alt outcome=unresponsive elapsed_ms={elapsed_ms} action=retry_once"
-                                ));
-                                let release = hold_slot
-                                    .take()
-                                    .expect("hold present before reader retry")
-                                    .release();
-                                gatt_note(format!(
-                                    "chord_release result={} source=broker_alt reason=ime_reader_unresponsive",
-                                    if release.is_ok() { "ok" } else { "err" }
-                                ));
-                                if let Err(error) = release {
-                                    let epoch = BROKER_ALT_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
-                                    insure_broker_alt_released(
-                                        alt_usage,
-                                        epoch,
-                                        "ime_reader_retry_release_failed",
-                                    );
-                                    press_error = Some(format!(
-                                        "ime_reader_retry_release_failed: {error}"
-                                    ));
-                                } else {
-                                    std::thread::sleep(BROKER_ALT_READER_RETRY_GAP);
-                                    match trigger.press_alt(alt_usage) {
-                                        Ok(next) => {
-                                            hold_slot = Some(next);
-                                            gatt_note(format!(
-                                                "voice_ime_probe session={session_id} path=broker_alt outcome=retried gap_ms={}",
-                                                BROKER_ALT_READER_RETRY_GAP.as_millis()
-                                            ));
-                                        }
-                                        Err(error) => {
-                                            gatt_note(format!(
-                                                "voice_ime_probe session={session_id} path=broker_alt outcome=retry_failed error={error}"
-                                            ));
-                                            press_error = Some(error);
-                                        }
-                                    }
-                                }
-                            }
-                            None => gatt_note(format!(
-                                "voice_ime_probe session={session_id} path=broker_alt outcome=unavailable"
-                            )),
-                        }
-                    } else if alt_probe_enabled {
-                        gatt_note(format!(
-                            "voice_ime_probe session={session_id} path=broker_alt outcome=baseline_unavailable"
-                        ));
-                    }
                 }
                 if let Some(hold) = hold_slot {
                     // 防御：正常路径下上一轮已在停止/中止时释放；若仍有残留
@@ -7512,6 +7419,19 @@ impl BleSession {
                 error.code().0 as u32
             )),
         }
+        let name = connect_stage(reconnecting, reconnect_attempt, "device_properties", || {
+            pending
+                .device()
+                .Name()
+                .map_err(windows_error)
+                .map(|name| name.to_string())
+        })?;
+        let inferred_model = remote_model_from_name(&name);
+        gatt_note(format!(
+            "ble_device phase=properties connection_generation={connection_generation} attempt={reconnect_attempt} name_present={} inferred_model={inferred_model:?} link_status={}",
+            !name.is_empty(),
+            link_status_token(pending.device().ConnectionStatus().ok())
+        ));
         // 历史策略：为遥控器请求高吞吐连接参数。2026-09-07 的 RC001
         // 送达率实验发生在 Windows 10 build 19041；该 API 在该版本不可用，
         // 因而不能把旧实验的变化归因于本请求。Windows 11（22000+）起
@@ -7519,7 +7439,17 @@ impl BleSession {
         // 旧宿主调用失败时沿用默认参数，不阻断连接。
         // 2026-11-30 A/B：`SAYALL_BLE_THROUGHPUT=0` 跳过请求，用默认参数对照
         // “15 ms / 2 s 超时是否加速这支遥控器掉链”。
-        let params_request = if !throughput_request_enabled() {
+        //
+        // Chromecast 不请求：2027-01-02 真机 A/B，旧款 A3 在 Windows 实际切到
+        // ThroughputOptimized（12/0/200）后语音帧从满速 ~30 帧/秒掉到 ~6.6 帧/秒，
+        // 默认参数（10/79/1000）下满速；新款 A3 / A0 默认参数（16/10/1000）也满速。
+        // Mac 端不请求该参数，此处对齐 Mac；小米 RC001/RC003 仍保留请求。
+        let params_request = if !throughput_request_for_model(inferred_model) {
+            gatt_note(format!(
+                "conn_params phase=skipped reason=chromecast_default connection_generation={connection_generation}"
+            ));
+            None
+        } else if !throughput_request_enabled() {
             gatt_note(format!(
                 "conn_params phase=skipped reason=disabled_by_env mode=throughput_optimized connection_generation={connection_generation}"
             ));
@@ -7567,19 +7497,6 @@ impl BleSession {
             }
         };
         pending.params_request = params_request;
-        let name = connect_stage(reconnecting, reconnect_attempt, "device_properties", || {
-            pending
-                .device()
-                .Name()
-                .map_err(windows_error)
-                .map(|name| name.to_string())
-        })?;
-        let inferred_model = remote_model_from_name(&name);
-        gatt_note(format!(
-            "ble_device phase=properties connection_generation={connection_generation} attempt={reconnect_attempt} name_present={} inferred_model={inferred_model:?} link_status={}",
-            !name.is_empty(),
-            link_status_token(pending.device().ConnectionStatus().ok())
-        ));
         // 型号只用于界面显示：**不在 `service_discovery` 之前做 GATT 查询**。
         // 2026-11-01 用户日志：断链状态下 Namespace 0x180A 的查询每次都要等满
         // 5 秒超时，取消后紧接着发现 ATVV 服务，导致每次重连先白耗 5 秒，
@@ -11341,6 +11258,14 @@ mod tests {
         assert!(!no_session.contains("reason=stale_callback"));
         let active = connection_params_event_note(7, 7, true, observation);
         assert!(active.contains("reason=not_connected"));
+    }
+
+    #[test]
+    fn chromecast_uses_default_connection_parameters() {
+        assert!(!throughput_request_for_model(RemoteModel::Chromecast));
+        assert!(throughput_request_for_model(RemoteModel::Rc001));
+        assert!(throughput_request_for_model(RemoteModel::Rc003));
+        assert!(throughput_request_for_model(RemoteModel::Unknown));
     }
 
     #[test]

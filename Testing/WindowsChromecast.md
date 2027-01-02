@@ -79,10 +79,13 @@
 - **自动化 `passed`**：`cargo fmt --all -- --check`；`cargo test -p sayall-core -p sayall-bth-etw-collector -p sayall-windows --lib`（`sayall-core` 121、collector 12、`sayall-windows` 913 passed / 26 ignored）、`cargo check --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation`；新增 `decodes_single_byte_a3_fw26_short_reports`、`tracker_handles_single_byte_press_release_pairs`、`cast_notification_classification_handles_short_reports_and_atvv_ambiguity`、`a3_quiet_fw26_frames_boost_but_hot_microphone_keeps_user_gain` 与采集器 1 字节路由用例。真机 ETW payload 抓包 `passed`；同一套 Chromecast 修正在 2.0.23 本地包（基于多遥控器基底）真机确认按键与语音出字正常；本分支独立本地包与旧款 A0 / RC001 / RC003 真机回归 `deferred`。
 
 
-## 旧款 A3 语音稀疏/收尾多按与连接参数回退（2027-01-02，2.0.44 真机定位）
+## 旧款 A3 语音稀疏/收尾多按（2027-01-02，2.0.45 → 2.0.46 真机与探针定位）
 
 - **症状**：旧款 A3（热麦 240B 批次）语音 6~7 帧/秒（`voice_audio_rate degraded ~3000Hz`），说完整句不上屏；按一次后语音条不随松键收起，常需再补按；A0/新款 A3 正常。
-- **日志证据（2.0.44）**：旧款 A3 参数保持 `12/0/200`、`before=12/0/200` 时仍 `voice_audio_rate degraded rate_hz=3001 samples=18720 duration_ms=6236`；其 `MIC_OPEN(0C 01)` 收到的是 `04 03 02 <非零 id>`（HTT 远端流），不是 `04 00 02 00`。同期 A0/新款 A3 返回 host stream 0 且 13~15k 满速。此前 2.0.43 把语音路径重发连接参数改为先 `Close()` 旧请求，反而触发 `source=changed 10/79/1000`，已确认不是根因并全部移除（连接建立时单次请求持有到清理即可）。
-- **根因（对齐 Mac `ChromecastAudioClient`）**：远端自行发起的物理流（HTT/PTT）结束后，必须用**精确 stream id** 补发 `MIC_CLOSE`；仅关闭宿主锁存流会让远端停留在“语音键已按下”状态，后续 `MIC_OPEN` 只能换来稀疏流，且收尾手势被连按防抖吞掉（表现为多按）。2.0.16 为 240B 帧豁免物理流关闭是误伤；现 `poll_due` 已在物理手势进行中延后 `MIC_OPEN`，不再需要该豁免。
-- **修复**：移除 `chromecast_physical_close_needed` 的 160B-only 特例——所有 Chromecast 物理流结束都按精确 id 发 `MIC_CLOSE`，再等待 `LATCH_SETTLE_DELAY` 发 `MIC_OPEN`；保留“物理手势进行中延后锁存”的保护。视觉/按键/其他型号路径未改。
-- **自动化**：`chromecast_voice` 状态机用例（`first_tap_latches_host_stream_and_second_tap_stops` 等）继续断言 latch/stop 携带 `close_physical` 精确 id；全量 `sayall-windows` 单测见当版提交记录。
+- **2.0.44 的旧判断已证伪**：当时把 6~7 帧/秒归因于物理流未按精确 id 关闭，并据此在 2.0.45 移除 240B 物理关闭豁免；2.0.45 真机日志显示精确 `MIC_CLOSE(stream=0x21/0x36)` 已发送成功，旧款 A3 仍 `rate_hz=3087/3111`。精确 `MIC_CLOSE` 仍保留（对齐 Mac 状态机、避免收尾多按），但不是帧率根因。
+- **决定性 A/B（2.0.45 诊断包，应用内合成开流，不按实体键）**：
+  - 旧款 A3 在 `05:06:15.274` 开流；前约 0.4 秒连接参数仍是默认 `10/79/1000`，音频泵 `position_ms=170`（经过 183ms，接近满速）；`05:06:15.669` Windows 发出实际参数变更事件 `conn_params source=changed interval=12 latency=0 timeout=200 dev=6785aab5` 后，随后每秒 `position_ms` 仅增加 180~210ms（约 6.6 帧/秒）。全程 69 回调/9.6s、`rate_hz=3447`。
+  - 同包同流程 A0（`03ffc2f0`）439 回调 / 9.65s、`rate_hz=14527` 满速；新款 A3（`946345d5`）在默认参数 `16/10/1000` 下探针 255 回调 / 7.9s 满速；旧款 A3 默认参数探针 233~266 回调 / 8s 满速。
+  - 独立探针排除：四台遥控器同时在线且全部 `12/0/200`、150 秒空闲订阅、GET_CAPS、电量/型号读取均不导致掉速；只有应用持久的 ThroughputOptimized 偏好实际落地后旧款 A3 掉速。
+- **根因**：Windows 把连接建立时申请的 `ThroughputOptimized` 实际应用为 `12/0/200`（15ms / latency 0）后，旧款 A3 固件把音频通知压到约 6.6 帧/秒；新款 A3/A0 不受影响。Mac 端（CoreBluetooth）从不请求该偏好，默认参数即可满速；Windows 此前对所有遥控器统一请求该参数。
+- **修复**：`throughput_request_for_model` 仅对小米 RC001/RC003 请求 `ThroughputOptimized`；Chromecast 使用系统默认连接参数并记录 `conn_params phase=skipped reason=chromecast_default`（连接时按设备名识别 Chromecast 后再决定）。`chromecast_voice` 状态机与物理流精确关闭逻辑不变。

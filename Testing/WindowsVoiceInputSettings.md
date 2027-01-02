@@ -149,7 +149,8 @@
 - 浏览器预览仅证明静态布局与交互状态，不替代真实 App 与系统输入法验证。
 - 真实遥控器 RC001/RC003、真实 TSF 输入法切换与确认选中、慢速云识别/流式上屏下提交稳定后再恢复原输入法（UIA 不可用时的 1.5 秒兜底）、自定义 Ctrl+Shift 快捷键不触发系统输入法切换、用户手动切走不覆盖、自动切换失败阻断语音键、Vokie/Typeless 真实文字上屏仍须现场验收。
 
-## 设备级 Alt 首按读端探测（2027-01-02，对齐 Mac 首按闭环）
+## 设备级 Alt 首按读端探测（2027-01-02 失败尝试，已撤销）
 
-- 背景：小米等实体语音「其他工具 + 单侧 Alt」走 broker 虚拟键盘按住；冷启动/刚切换输入法时，首次 RightAlt 可能未被目标输入法消费，表现为语音条不出现或一闪即收（Mac 同类问题以 `SoftwareFnTriggerRecoveryPolicy` 修复）。
-- 修复：按下前记录外部 WASAPI 录音会话基线；按住后复用 `ime_capture_probe` 等待新活跃录音会话（超时沿用 1200ms）。若超时未观察到输入法响应，则松开并按同一 Alt 重按一次（间隔 70ms，缓存的 300 秒 unresponsive 结论避免每次干等）；无论成败日志记录 `voice_ime_probe session=... path=broker_alt outcome=accepted|unresponsive|retried|retry_failed|unavailable|baseline_unavailable`，并保留 `chord_press/chord_release` 成对日志。A0/A3/Xiaomi 共用该路径，不改变音频与按键映射。
+- 2.0.45 曾为 broker 虚拟键盘按住增加 WASAPI 读端探测：按下后等待最多 1200ms；超时则释放 RightAlt、间隔 70ms 重按一次并缓存 300 秒 unresponsive。
+- 真机 2.0.45 日志（小米 RC003）：首按 `voice_ime_probe session=5 path=broker_alt outcome=unresponsive elapsed_ms=1209 action=retry_once` → 41.063 释放 → 41.160 重按；首次实际动作被拖到按下后约 1.35 秒，且释放重按会打断输入法冷启动/切换，用户观察为第一、二次都拉不起语音条，第三次才成功。第二次起因 unresponsive 缓存直接跳过探测，反而恢复即时按下。
+- 结论：该探测把“按下即注入、按住直到松键”的实时语义改成了带超时的等待/释放/重按，违反用户实际输入法响应节拍。2.0.46 已整体移除探测与重试，恢复按下即 `chord_press`、松键/停流即 `chord_release`；`ime_capture_probe` 只保留给 SendInput 自定义组合键的既有回退探测。
