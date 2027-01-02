@@ -19,7 +19,7 @@ use crate::{
 use sayall_core::settings::{ChromecastVoiceMode, VoiceInputTool};
 use sayall_core::{AtvvCommand, AtvvVoicePipeline, PipelineOutput, VoiceSessionState};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering},
     mpsc::{self, Receiver, Sender},
@@ -1029,6 +1029,21 @@ impl VoiceArbiter {
             .as_ref()
             .is_some_and(|claim| claim.key == key)
     }
+
+    fn other_busy(&self, key: &str) -> bool {
+        let owner = self.owner.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(claim) = owner.as_ref() else {
+            return false;
+        };
+        if claim.key == key {
+            return false;
+        }
+        let snapshot = claim.state.lock().unwrap_or_else(|p| p.into_inner());
+        matches!(
+            snapshot.voice_state,
+            VoiceSessionState::Streaming | VoiceSessionState::Draining
+        ) || claim.claimed_at.elapsed() < Self::CLAIM_GRACE
+    }
 }
 
 #[cfg(test)]
@@ -1119,6 +1134,32 @@ mod voice_arbiter_tests {
         links.remove("a");
         let only_b = aggregate_flags(&links);
         assert!(!only_b.gate_connected && only_b.link_guard && !only_b.session_active);
+    }
+
+    #[test]
+    fn other_busy_excludes_self_and_respects_claim_grace() {
+        let arbiter = VoiceArbiter::new();
+        let first = state_with(VoiceSessionState::Idle);
+        let second = state_with(VoiceSessionState::Idle);
+        assert!(!arbiter.other_busy("a"));
+        assert!(arbiter.try_begin_with_grace("a", &first, Duration::ZERO));
+        set_voice_state(&first, VoiceSessionState::Streaming);
+        assert!(!arbiter.other_busy("a"));
+        assert!(arbiter.other_busy("b"));
+        assert!(!arbiter.try_begin_with_grace("b", &second, Duration::ZERO));
+    }
+
+    #[test]
+    fn remote_throughput_policy_tracks_and_clears_chromecast_voice() {
+        let policy = RemoteThroughputPolicy::new();
+        assert!(!policy.any_chromecast_voice_active());
+        policy.set_chromecast_voice_active("cast-a", true);
+        assert!(policy.any_chromecast_voice_active());
+        policy.set_chromecast_voice_active("cast-b", true);
+        policy.set_chromecast_voice_active("cast-a", false);
+        assert!(policy.any_chromecast_voice_active());
+        policy.clear_chromecast_voice("cast-b");
+        assert!(!policy.any_chromecast_voice_active());
     }
 }
 
@@ -1221,6 +1262,77 @@ fn dispatch_aggregate(previous: LinkFlags, next: LinkFlags) {
     }
 }
 
+/// 跨遥控器连接参数协调（2027-01-02）：Chromecast 语音期间必须让小米这类
+/// 非 Chromecast 遥控器释放常驻 `ThroughputOptimized`（12/0/200），否则
+/// 四链路共存时 A0/旧款 A3 会被抢走调度掉到约 27 帧/秒；Chromecast 语音
+/// 结束后立即恢复小米的高吞吐请求。每个 worker 注册自己的 sender，策略
+/// 变化时广播 Refresh，让拥有 WinRT 请求的 worker 线程自己申请/释放。
+#[derive(Default)]
+struct RemoteThroughputPolicyInner {
+    chromecast_voice_keys: BTreeSet<String>,
+    senders: BTreeMap<String, Sender<WorkerMessage>>,
+}
+
+struct RemoteThroughputPolicy {
+    inner: Mutex<RemoteThroughputPolicyInner>,
+}
+
+impl RemoteThroughputPolicy {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(RemoteThroughputPolicyInner::default()),
+        }
+    }
+
+    fn register_sender(&self, key: &str, sender: &Sender<WorkerMessage>) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .senders
+            .insert(key.to_owned(), sender.clone());
+    }
+
+    fn unregister(&self, key: &str) {
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        inner.senders.remove(key);
+        inner.chromecast_voice_keys.remove(key);
+    }
+
+    fn any_chromecast_voice_active(&self) -> bool {
+        !self
+            .inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .chromecast_voice_keys
+            .is_empty()
+    }
+
+    fn set_chromecast_voice_active(&self, key: &str, active: bool) {
+        let senders = {
+            let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let changed = if active {
+                inner.chromecast_voice_keys.insert(key.to_owned())
+            } else {
+                inner.chromecast_voice_keys.remove(key)
+            };
+            if !changed {
+                return;
+            }
+            inner.senders.values().cloned().collect::<Vec<_>>()
+        };
+        gatt_note(format!(
+            "conn_params phase=policy source=chromecast_voice active={active} dev={key}"
+        ));
+        for sender in senders {
+            let _ = sender.send(WorkerMessage::RemoteThroughputPolicyChanged);
+        }
+    }
+
+    fn clear_chromecast_voice(&self, key: &str) {
+        self.set_chromecast_voice_active(key, false);
+    }
+}
+
 /// 当前 BLE worker 线程的 link 上下文（线程局部）：让散落各处的
 /// `apply_input_connection_phase` / `note_session_active` 能按设备聚合，
 /// 不把 link key 穿过几十个函数签名。测试/非 worker 线程没有上下文时
@@ -1229,6 +1341,7 @@ struct LinkContext {
     key: String,
     aggregate: Arc<ConnectionAggregate>,
     voice_arbiter: Arc<VoiceArbiter>,
+    throughput_policy: Arc<RemoteThroughputPolicy>,
 }
 
 thread_local! {
@@ -1248,6 +1361,7 @@ impl Drop for LinkContextGuard {
             if let Some(context) = slot.borrow_mut().take() {
                 context.aggregate.remove(&context.key);
                 context.voice_arbiter.release(&context.key);
+                context.throughput_policy.unregister(&context.key);
             }
         });
     }
@@ -1280,6 +1394,52 @@ fn note_link_session_active(active: bool) {
     crate::button_mapping::note_session_active(active);
 }
 
+/// 把本 link 的 Chromecast 语音占用发布给跨设备连接参数策略。
+/// 只在状态真正变化时广播，其他 worker 收到 Refresh 后各自在所属线程上
+/// 申请/释放 WinRT 请求对象。
+fn sync_chromecast_voice_policy(session: &Option<BleSession>) {
+    let Some((key, policy, other_busy)) = current_link_context(|context| {
+        (
+            context.key.clone(),
+            Arc::clone(&context.throughput_policy),
+            context.voice_arbiter.other_busy(&context.key),
+        )
+    }) else {
+        return;
+    };
+    let active = session.as_ref().is_some_and(|connected| {
+        if connected.model != RemoteModel::Chromecast {
+            return false;
+        }
+        if connected.chromecast_voice.is_managed_interaction() {
+            connected.chromecast_voice.recognition_open()
+        } else {
+            connected.microphone_opened || connected.chromecast_voice.recognition_open()
+        }
+    }) && !other_busy;
+    policy.set_chromecast_voice_active(&key, active);
+}
+
+/// 非 Chromecast 遥控器（小米 RC001/RC003）：Chromecast 语音期间释放常驻
+/// 高吞吐请求，空闲/自身语音期间恢复持有。连接建立后也调用这里。
+fn apply_remote_throughput_policy(session: &mut Option<BleSession>) {
+    let Some(policy) = current_link_context(|context| Arc::clone(&context.throughput_policy))
+    else {
+        return;
+    };
+    let Some(active) = session.as_mut() else {
+        return;
+    };
+    if !voice_throughput_applies_to_model(active.model) {
+        return;
+    }
+    if policy.any_chromecast_voice_active() {
+        active.release_voice_throughput("chromecast_voice");
+    } else {
+        active.request_voice_throughput("chromecast_idle");
+    }
+}
+
 /// 每个设备 link 共享的进程级依赖（clone 即共享同一个 Arc）。
 #[derive(Clone)]
 struct DeviceLinkShared {
@@ -1293,6 +1453,7 @@ struct DeviceLinkShared {
     gain_db: Arc<Mutex<f32>>,
     transcript_capture: Arc<crate::transcript_capture::TranscriptCaptureRuntime>,
     virtual_hid: Option<Arc<dyn crate::phone_voice::VirtualHidTrigger>>,
+    throughput_policy: Arc<RemoteThroughputPolicy>,
 }
 
 fn chromecast_mode_for(
@@ -1321,6 +1482,7 @@ impl DeviceLink {
         aggregate: Arc<ConnectionAggregate>,
     ) -> Self {
         let (sender, receiver) = mpsc::channel();
+        shared.throughput_policy.register_sender(&key, &sender);
         let state = Arc::new(Mutex::new(ConnectionSnapshot::default()));
         let worker_state = Arc::clone(&state);
         let worker_sender = sender.clone();
@@ -1509,6 +1671,7 @@ pub struct BleRuntime {
     aggregate_state: Arc<Mutex<ConnectionSnapshot>>,
     aggregate: Arc<ConnectionAggregate>,
     voice_arbiter: Arc<VoiceArbiter>,
+    throughput_policy: Arc<RemoteThroughputPolicy>,
     shared: DeviceLinkShared,
     housekeeping: Mutex<Option<JoinHandle<()>>>,
     stopping: Arc<AtomicBool>,
@@ -1536,6 +1699,7 @@ impl BleRuntime {
         let aggregate_state = Arc::new(Mutex::new(ConnectionSnapshot::default()));
         let aggregate = Arc::new(ConnectionAggregate::new());
         let voice_arbiter = Arc::new(VoiceArbiter::new());
+        let throughput_policy = Arc::new(RemoteThroughputPolicy::new());
         let stopping = Arc::new(AtomicBool::new(false));
 
         let devices: Arc<Mutex<BTreeMap<String, String>>> = Arc::new(Mutex::new(BTreeMap::new()));
@@ -1630,6 +1794,7 @@ impl BleRuntime {
             aggregate_state,
             aggregate,
             voice_arbiter,
+            throughput_policy: Arc::clone(&throughput_policy),
             shared: DeviceLinkShared {
                 audio,
                 usage,
@@ -1641,6 +1806,7 @@ impl BleRuntime {
                 gain_db,
                 transcript_capture,
                 virtual_hid,
+                throughput_policy,
             },
             housekeeping: Mutex::new(housekeeping),
             stopping,
@@ -2212,6 +2378,9 @@ pub(crate) enum WorkerMessage {
         connection_generation: u64,
         observation: ConnectionParametersObservation,
     },
+    /// 其他遥控器的语音占用变化导致连接参数策略变化（Chromecast 开始/结束语音）：
+    /// 本设备重新核对是否应持有/释放高吞吐参数请求。
+    RemoteThroughputPolicyChanged,
     CallbackError {
         connection_generation: u64,
         error: String,
@@ -2256,6 +2425,7 @@ fn worker_loop(
             key: link_key.clone(),
             aggregate,
             voice_arbiter,
+            throughput_policy: Arc::clone(&shared.throughput_policy),
         });
     });
     let _link_scope = LinkContextGuard;
@@ -2270,6 +2440,7 @@ fn worker_loop(
         gain_db,
         transcript_capture,
         virtual_hid,
+        throughput_policy: _,
     } = shared;
     // 进程级资源基线（2026-09-16）：与后续 episode_start / system_resume 对比，
     // 区分"资源由本进程累积"与"进程一启动系统即已被占满"。
@@ -3134,6 +3305,7 @@ fn worker_loop(
                         }
                     }
                 }
+                sync_chromecast_voice_policy(&session);
             }
             WorkerMessage::Audio {
                 connection_generation: message_generation,
@@ -3251,6 +3423,10 @@ fn worker_loop(
                         observation,
                     )
                 ));
+            }
+            WorkerMessage::RemoteThroughputPolicyChanged => {
+                apply_remote_throughput_policy(&mut session);
+                sync_chromecast_voice_policy(&session);
             }
             WorkerMessage::CallbackError {
                 connection_generation: message_generation,
@@ -3831,6 +4007,8 @@ fn attempt_connection(
     *lock(state) = snapshot.clone();
     apply_input_connection_phase(snapshot.phase);
     *session = Some(connected);
+    apply_remote_throughput_policy(session);
+    sync_chromecast_voice_policy(session);
     *capabilities_deadline = Some(Instant::now() + CAPABILITIES_TIMEOUT);
     gatt_note(format!(
         "ble_connect phase=completed terminal_result=passed reconnecting={reconnecting} attempt={reconnect_attempt} next_phase=awaiting_capabilities elapsed_ms={}",
@@ -4581,6 +4759,11 @@ fn invalidate_connection(
     }
     pipeline.interrupt();
     *pipeline = AtvvVoicePipeline::default();
+    if let Some((key, policy)) = current_link_context(|context| {
+        (context.key.clone(), Arc::clone(&context.throughput_policy))
+    }) {
+        policy.clear_chromecast_voice(&key);
+    }
     // 多遥控器（2026-12-24）：断连/切换的重置路径释放本设备的语音互斥占用。
     voice_release();
     if cleanup_errors.is_empty() {
@@ -5154,8 +5337,8 @@ fn read_connection_parameters(device: &BluetoothLEDevice) -> ConnectionParameter
 /// 2027-01-02 真机 A/B：旧款 A3 掉到 ~6.6 帧/秒的根因是 Windows 实际切到
 /// ThroughputOptimized（12/0/200）——应用内合成开流前约 0.4 秒仍为默认
 /// 10/79/1000 时接近满速，窗口事件切到 12/0/200 后立刻掉速；探针下默认参数
-/// 也满速。Chromecast 与小米连接建立阶段均不持久请求该偏好；小米改为
-/// 语音开流期间临时申请（见 `BleSession::request_voice_throughput`）。
+/// 也满速。Chromecast 始终保持设备默认参数；小米 RC001/RC003 由跨设备策略
+/// 常驻持有该偏好，仅在 Chromecast 语音期间释放（见 `RemoteThroughputPolicy`）。
 /// 此日志只做只读观察；不要为低速率再重发或 Close 参数请求。
 fn log_voice_connection_parameters(session: &Option<BleSession>, trigger: &'static str, dev: &str) {
     let Some(active) = session.as_ref() else {
@@ -5607,6 +5790,7 @@ fn handle_control(
                     gatt_note(format!(
                         "cast_voice action=physical_down stream={stream_id} mode={mode} dev={link_key}"
                     ));
+                    sync_chromecast_voice_policy(session);
                 }
                 ChromecastStartOutcome::SustainedSecondPress => {
                     if let Err(error) = pipeline.switch_stream(stream_id) {
@@ -5649,6 +5833,7 @@ fn handle_control(
                             "cast_voice action=latch phase=granted stream={stream_id} callbacks={} dev={link_key}",
                             AUDIO_NOTIFY_COUNT.load(Ordering::Relaxed)
                         ));
+                        sync_chromecast_voice_policy(session);
                     }
                     return;
                 }
@@ -5723,6 +5908,9 @@ fn handle_control(
                         stream_id_token(close_physical),
                         stream_id_token(close_host)
                     ));
+                    // 物理松键/第二击已结束本次 Chromecast 语音：立刻放开小米的
+                    // 吞吐参数限制并恢复其常驻高吞吐请求，别等音频排空尾部。
+                    sync_chromecast_voice_policy(session);
                 }
             }
         } else if bytes.first() == Some(&0x0C) {
@@ -5884,7 +6072,6 @@ fn handle_control(
                 *transcript_pending_started = true;
             }
             if let Some(session) = session {
-                session.request_voice_throughput("mic_open");
                 if let Err(error) = session
                     .request_microphone_open(capabilities.version, capabilities.selected_codec)
                 {
@@ -5913,12 +6100,16 @@ fn handle_control(
                     (session.as_mut(), pipeline.capabilities())
                 {
                     let _ = connected.request_microphone_close(capabilities.version, session_id);
+                    if connected.model == RemoteModel::Chromecast {
+                        connected.chromecast_voice.reset_stream_state();
+                    }
                 }
                 let mut snapshot = lock(state);
                 snapshot.voice_state = VoiceSessionState::Idle;
                 gatt_note(format!(
                     "voice_session action=rejected terminal_result=failed reason=other_remote_streaming source=bluetooth session={session_id}"
                 ));
+                sync_chromecast_voice_policy(session);
                 return;
             }
             // 操作哪支切到哪支（对齐 Mac：语音开始自动选中该设备）。
@@ -5959,10 +6150,10 @@ fn handle_control(
             let chromecast_session = session
                 .as_ref()
                 .is_some_and(|active| active.model == RemoteModel::Chromecast);
-            if let Some(session) = session {
-                session.microphone_opened = true;
-                session.request_voice_throughput("voice_start");
+            if let Some(active_session) = session.as_mut() {
+                active_session.microphone_opened = true;
             }
+            sync_chromecast_voice_policy(session);
             // 排定 MIC_EXTEND 续期节拍：遥控器固件只给约 5-6 秒免费音频窗口，
             // 未续期即停止推流（RC003 长按实测掐断，RC001 短按不触窗）。
             *extend_deadline = Some(Instant::now() + MICROPHONE_EXTEND_INTERVAL);
@@ -6403,15 +6594,15 @@ fn handle_control(
             transcript_capture.finish_session(transcript_ended_at);
             transcript_capture.finish_audio(transcript_ended_at);
             *transcript_pending_started = false;
-            if let Some(session) = session {
-                session.microphone_opened = false;
-                session.host_microphone_opened = false;
-                session.release_voice_throughput("voice_stop");
-                session.audio_epoch.fetch_add(1, Ordering::AcqRel);
-                if session.model == RemoteModel::Chromecast {
-                    session.chromecast_voice.reset_stream_state();
+            if let Some(active_session) = session.as_mut() {
+                active_session.microphone_opened = false;
+                active_session.host_microphone_opened = false;
+                active_session.audio_epoch.fetch_add(1, Ordering::AcqRel);
+                if active_session.model == RemoteModel::Chromecast {
+                    active_session.chromecast_voice.reset_stream_state();
                 }
             }
+            sync_chromecast_voice_policy(session);
             // 会话结束：取消 MIC_EXTEND 续期节拍（中止路径的过期节拍会在触发时
             // 自行检查会话状态并清除，无需逐处清理）。
             *extend_deadline = None;
@@ -6674,11 +6865,13 @@ fn abort_voice_session(
     }
     if let Some(connected) = session.as_mut() {
         connected.audio_epoch.fetch_add(1, Ordering::AcqRel);
-        connected.release_voice_throughput("session_aborted");
+        connected.microphone_opened = false;
+        connected.host_microphone_opened = false;
         if connected.model == RemoteModel::Chromecast {
             connected.chromecast_voice.reset_stream_state();
         }
     }
+    sync_chromecast_voice_policy(session);
     let _ = audio.interrupt_session();
     pipeline.interrupt();
     *active_voice_samples = 0;
@@ -7301,10 +7494,11 @@ impl BleSession {
         ));
     }
 
-    /// 语音开流期间临时申请 ThroughputOptimized（只用于非 Chromecast，如小米）。
-    /// 连接建立时不持久持有：小米常驻 12/0/200 会在四链路共存时抢走 A0/旧款 A3
-    /// 的适配器调度（2027-01-02 真机：A0 50→27 帧/秒；改成默认 10/49/500 后
-    /// A0 满速 50 帧/秒）。语音结束/中止/清理时立即 Close，恢复默认参数。
+    /// 由跨设备策略申请/维持 ThroughputOptimized（只用于非 Chromecast，如小米）。
+    /// 小米默认参数（10/49/500）下语音只有约 8–11k 样本/秒；持有 12/0/200 才满速。
+    /// Chromecast 语音期间必须由协调器释放，否则四链路共存时 A0/旧款 A3 会被
+    /// 抢走适配器调度（2027-01-02 四链路探针：A0 50→27 帧/秒）。
+    /// 语音结束/中止不再释放；只有 Chromecast 语音开始/结束或清理才会切换。
     fn request_voice_throughput(&mut self, trigger: &'static str) {
         if !voice_throughput_applies_to_model(self.model) || self.params_request.is_some() {
             return;
@@ -7520,14 +7714,12 @@ impl BleSession {
             !name.is_empty(),
             link_status_token(pending.device().ConnectionStatus().ok())
         ));
-        // 连接建立阶段不再为任何遥控器持久申请高吞吐参数：
-        // - Chromecast 默认参数（旧款 A3 在 12/0/200 下语音掉到 ~6.6 帧/秒；
-        //   A0 在同链路的 12/0/200 竞争下也会掉到 ~7–9k）。
-        // - 小米持久 12/0/200 会在四台遥控器共存时抢走 A0/旧款 A3 的调度，
-        //   因此改为仅在小米语音开流期间临时申请（`request_voice_throughput`）。
-        // `SAYALL_BLE_THROUGHPUT=0` 仍可禁用这段语音期请求做 A/B。
+        // 连接参数统一由跨遥控器策略收敛（`apply_remote_throughput_policy`）：
+        // Chromecast 保持设备默认（ThroughputOptimized 会让旧款 A3 掉到 ~6.6 帧/秒）；
+        // 小米 RC001/RC003 常驻持有 ThroughputOptimized（12/0/200，保证语音满速），
+        // 仅在 Chromecast 语音期间由协调器临时释放，结束后立即重新申请。
         gatt_note(format!(
-            "conn_params phase=skipped reason=voice_scoped_default inferred_model={inferred_model:?} connection_generation={connection_generation}"
+            "conn_params phase=skipped reason=policy_managed inferred_model={inferred_model:?} connection_generation={connection_generation}"
         ));
         pending.params_request = None;
         // 型号只用于界面显示：**不在 `service_discovery` 之前做 GATT 查询**。

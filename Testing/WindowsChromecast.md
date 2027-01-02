@@ -88,4 +88,4 @@
   - 同包同流程 A0（`03ffc2f0`）439 回调 / 9.65s、`rate_hz=14527` 满速；新款 A3（`946345d5`）在默认参数 `16/10/1000` 下探针 255 回调 / 7.9s 满速；旧款 A3 默认参数探针 233~266 回调 / 8s 满速。
   - 独立探针排除：四台遥控器同时在线且全部 `12/0/200`、150 秒空闲订阅、GET_CAPS、电量/型号读取均不导致掉速；只有应用持久的 ThroughputOptimized 偏好实际落地后旧款 A3 掉速。
 - **根因**：Windows 把连接建立时申请的 `ThroughputOptimized` 实际应用为 `12/0/200`（15ms / latency 0）后，旧款 A3 固件把音频通知压到约 6.6 帧/秒；新款 A3/A0 不受影响。Mac 端（CoreBluetooth）从不请求该偏好，默认参数即可满速；Windows 此前对所有遥控器统一请求该参数。
-- **修复**：连接建立阶段不再为任何遥控器持久请求 `ThroughputOptimized`（Chromecast 默认参数，记录 `conn_params phase=skipped reason=voice_scoped_default`；小米改为仅在语音开流期间临时请求并在结束后恢复默认，避免常驻 `12/0/200` 在四链路共存时抢占 A0/旧款 A3 调度，详情见 `WindowsBluetoothMouseCoexistence.md`）。`chromecast_voice` 状态机与物理流精确关闭逻辑不变。
+- **修复**：Chromecast 保持设备默认连接参数（日志 `conn_params phase=skipped reason=policy_managed`），避免旧款 A3 在 `12/0/200` 下掉到约 6.6 帧/秒；小米 RC001/RC003 由跨设备策略常驻持有 `ThroughputOptimized`（`RemoteThroughputPolicy`），仅在任一 Chromecast 语音（物理按下到停流）期间释放、结束后立即重新申请，避免常驻 `12/0/200` 与 Chromecast 语音同时抢适配器调度（详情与探针证据见 `WindowsBluetoothMouseCoexistence.md`）。`chromecast_voice` 状态机与物理流精确关闭逻辑不变。

@@ -41,7 +41,12 @@
   - 小米 `12/0/200`：A0 206 帧 / 7.59s（约 27 帧/秒、8.7k samples/s）degraded；给 A0 请求 `Balanced` 也只 211 帧。
   - 小米默认 `10/49/500`：其余三支不变，A0 381 帧 / 7.59s（约 50 帧/秒、16k samples/s）full；旧款 A3 同步恢复满速。
   - 结论：**小米持久持有 `ThroughputOptimized` 会在四链路共存时抢走 A0/旧款 A3 的适配器调度**；2.0.46 日志里 Xiaomi 被 restore 回默认 `10/49/500` 后 A0 立刻 14.8k full 也是同一现象。
-- **修复**：
-  - `connected_hid_devices` 按 Windows BLE 设备名排除全部已知遥控器（`is_supported_remote_name` 或 `remote_model_from_name != Unknown`，覆盖 Chromecast Remote / 小米遥控器 2 / 2 Pro / ARN9，并补 `BluetoothLEDevice.Name` 兜底）；只对真正的非遥控器 BLE 键鼠保留语音优先逻辑。
-  - 连接建立阶段不再为任何遥控器持久申请 `ThroughputOptimized`（记录 `conn_params phase=skipped reason=voice_scoped_default`）；Chromecast 始终默认参数；小米在 ATVV 语音开流（`StreamStarted`/`MicrophoneOpened`）期间临时 `request_voice_throughput` 并持有，`StreamStopped`/中止/清理时 `release_voice_throughput` Close 回默认。
-- **影响边界**：ChromeCast 语音处理、D2、按键映射不变；小米语音期间仍用 `12/0/200`，空闲用系统默认 `10/49/500`；`SAYALL_BLE_THROUGHPUT=0` 仍可禁用语音期请求做 A/B。新增单测 `voice_priority_skips_all_remote_hid_names`、`voice_throughput_request_is_limited_to_non_chromecast`。
+- **2.0.48 复测（语音期临时申请失败）**：把小米高吞吐改成只在 ATVV 语音开流时申请后，小米三次语音 `rate_hz=8354/9877/11048` 全部 degraded；日志显示 `RequestPreferredConnectionParameters` 实际生效要 5.7~7.2 秒（第一次 15.016 请求 → 22.240 才读到 `12/0/200`），几乎赶不上语音结束。此时 A0 默认参数已正常（`14897` full）。
+- **修复（2.0.49）**：
+  - 保留 2.0.47 的 `connected_hid_devices` 修复：按 Windows BLE 设备名排除全部已知遥控器（`is_supported_remote_name` 或 `remote_model_from_name != Unknown`，覆盖 Chromecast Remote / 小米遥控器 2 / 2 Pro / ARN9，并补 `BluetoothLEDevice.Name` 兜底）；只对真正的非遥控器 BLE 键鼠保留语音优先逻辑。
+  - `remote_throughput_policy`（跨 worker 广播 + `VoiceArbiter::other_busy` 防误占用）：
+    - Chromecast 始终使用设备默认参数，不申请 `ThroughputOptimized`。
+    - 小米 RC001/RC003 连接建立后常驻持有 `ThroughputOptimized`（`12/0/200`），保证语音从第一帧满速。
+    - 任一 Chromecast 语音在最早信号（物理按下 / 非托管流开始）时发布 `source=chromecast_voice active=true`，小米 worker 立即 `Close` 释放回默认；Chromecast 停流（`ChromecastStopOutcome::Stop`，早于音频排空）立即发布 `active=false`，小米 worker 马上重新申请 `12/0/200`。
+    - Chromecast 语音处理、D2、按键映射不变；`SAYALL_BLE_THROUGHPUT=0` 仍可禁用小米请求做 A/B。
+  - 探针证据（2027-01-02，四链路）：Xiaomi `12/0/200` 时 A0 默认/`Balanced(48/0/400)` 分别只有 206/214/242 帧；释放 Xiaomi 后 A0 恢复 379~389 帧（约 50 帧/秒、16k）满速；小米释放回默认需要约 0.3~0.7 秒，重新申请生效约 4~7 秒（因此 Chromecast 停流后立即发起申请）。
