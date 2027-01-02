@@ -448,6 +448,7 @@ export default {
   "使用输入法的语音输入时，在输入法设置里打开「全局快捷键」或「全局唤起语音」。":
     "For IME voice input, enable “Global hotkey” or “Global voice activation” in the IME settings.",
   "避免冲突": "Avoid conflicts",
+  "避免冲突：{conflict}": "Avoid conflicts: {conflict}",
   "多个输入法不要设同一个快捷键，否则可能被抢走。":
     "Do not assign the same shortcut to multiple input methods, or another IME may take it over.",
 
@@ -487,6 +488,7 @@ export default {
   "语音快捷键设置": "Voice shortcut settings",
   "语音输入工具设置": "Voice input tool settings",
   "选择常用或自定义语音快捷键": "Choose a common shortcut or add your own",
+  "选择常用或自定义的语音快捷键": "Choose a common shortcut or add your own",
   "固定使用语音快捷键，无需修改": "Fixed voice shortcut; no change needed",
   "固定快捷键，无需修改": "Fixed shortcut; no change needed",
   "常用语音快捷键": "Common voice shortcuts",
@@ -520,6 +522,7 @@ export default {
   "多个语音工具不要设同一个快捷键。":
     "Do not assign the same shortcut to multiple voice tools.",
   "完成语音工具内设置": "Finish setting up the voice tool",
+  "完成语音工具内语音输入设置": "Finish setting up voice input in the voice tool",
   "{name}按住说话快捷键需要与已设置的语音快捷键一致，且不能被其他应用使用":
     "{name}'s hold-to-talk shortcut must match the selected voice shortcut and must not be used by other apps",
   "**快捷键一致**：Vokie 的语音快捷键要与第 3 步一致":
@@ -536,6 +539,12 @@ export default {
     "**Keep it running**: Typeless only responds to the voice button while it is running",
   "**快捷键一致**：语音工具的快捷键要与第 3 步一致":
     "**Same shortcut**: the voice tool's shortcut must match the one selected in step 3",
+  "**快捷键一致**：Vokie 的语音快捷键要与第 2 步一致":
+    "**Same shortcut**: Vokie's voice shortcut must match the one selected in step 2",
+  "**快捷键一致**：将 Typeless 的「语音输入」快捷键改为与第 2 步一致":
+    "**Same shortcut**: change Typeless's “Voice Input” shortcut to match the one selected in step 2",
+  "**快捷键一致**：语音工具的快捷键要与第 2 步一致":
+    "**Same shortcut**: the voice tool's shortcut must match the one selected in step 2",
   "**设置麦克风**：在语音工具里把麦克风选为 **CABLE Output**":
     "**Set the microphone**: select **CABLE Output** as the microphone in your voice tool",
   "**输入法设置**：在输入法设置里打开「全局快捷键」或「全局唤起语音」":
