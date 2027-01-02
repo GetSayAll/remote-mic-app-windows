@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { t } from "../lib/i18n";
 
 /**
@@ -12,6 +12,17 @@ import { t } from "../lib/i18n";
 const props = defineProps<{ version: string; rebootNote?: string }>();
 const emit = defineEmits<{ close: [] }>();
 const dialog = ref<HTMLDialogElement | null>(null);
+
+/** 标题里的品牌名 SayAll 单独用侧栏字标同款品牌字，其余文案保持紧随语言切换。 */
+const titleParts = computed(() => {
+  const text = t("无线麦 SayAll 已更新");
+  const index = text.indexOf("SayAll");
+  if (index < 0) return { before: text, after: "" };
+  return {
+    before: text.slice(0, index),
+    after: text.slice(index + "SayAll".length),
+  };
+});
 
 onMounted(() => {
   // jsdom 可能没有 showModal，退回 open 属性（与既有弹窗同一套写法）。
@@ -27,7 +38,7 @@ onMounted(() => {
     aria-labelledby="update-completed-title"
     @cancel.prevent="emit('close')"
   >
-    <h3 id="update-completed-title">{{ t("无线麦 SayAll 已更新") }}</h3>
+    <h3 id="update-completed-title">{{ titleParts.before }}<span class="update-completed-brand">SayAll</span>{{ titleParts.after }}</h3>
     <p class="update-completed-message" :class="{ 'with-reboot': props.rebootNote }">
       {{ t("已成功更新到版本 {version}。", { version: props.version }) }}
     </p>
@@ -55,6 +66,10 @@ onMounted(() => {
   margin: 0 0 10px;
   font-size: 15px;
   font-weight: 500;
+}
+.update-completed-brand {
+  font-family: var(--font-brand);
+  font-weight: 600;
 }
 .update-completed-message {
   margin: 0 0 18px;

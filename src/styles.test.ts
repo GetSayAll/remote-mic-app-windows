@@ -113,6 +113,16 @@ describe("品牌字体（Oxanium）", () => {
     );
   });
 
+  it("更新完成弹窗标题里的 SayAll 使用侧栏同款品牌字（600 字重）", () => {
+    const updateDialog = readFileSync(
+      join(srcDir, "components", "UpdateCompletedDialog.vue"),
+      "utf8",
+    );
+    expect(updateDialog).toMatch(
+      /\.update-completed-brand\s*\{[^}]*font-family:\s*var\(--font-brand\)[^}]*font-weight:\s*600/,
+    );
+  });
+
   it("字体文件与 OFL 许可随包存在", () => {
     const font = readFileSync(join(process.cwd(), "public", "fonts", "oxanium-wght.ttf"));
     // TrueType 文件头；只校验类型和最低体量，避免把损坏/占位文件当字体。
