@@ -1206,11 +1206,13 @@ describe("VB-CABLE first-launch guidance", () => {
       .findAll(".tool-card")
       .find((card) => card.text().includes("Vokie"))!;
     expect(vokie.attributes("tabindex")).toBe("0");
-    expect(vokie.attributes("role")).toBe("radio");
+    expect(vokie.attributes("role")).toBe("button");
+    expect(vokie.attributes("aria-pressed")).toBe("false");
     await vokie.trigger("keydown.enter");
     await flushPromises();
     expect(mocks.setVoiceInputTool).toHaveBeenLastCalledWith("vokie");
     expect(selectedToolCard(wrapper)).toBe("Vokie");
+    expect(vokie.attributes("aria-pressed")).toBe("true");
     wrapper.unmount();
   });
 
@@ -3422,7 +3424,7 @@ describe("connection page interface language", () => {
     for (const item of voicePage.findAll(".col-subtitle")) {
       expect(item.text()).not.toMatch(han);
     }
-    for (const item of voicePage.findAll(".step-head-copy strong, .voice-tip-row strong, .voice-shortcut-panel-title")) {
+    for (const item of voicePage.findAll(".step-head-copy strong, .voice-shortcut-panel-title")) {
       expect(item.text()).not.toMatch(han);
     }
     expect(voicePage.find(".voice-test-card").text()).not.toMatch(han);
@@ -3434,9 +3436,6 @@ describe("connection page interface language", () => {
     expect(voicePage.find(".voice-ime-auto-restore").text()).not.toMatch(han);
     expect(voicePage.find(".voice-ime-auto-hint").text()).not.toMatch(han);
     expect(voicePage.find(".voice-ime-shortcut-hint").exists()).toBe(false);
-    for (const item of voicePage.findAll(".voice-tip-row")) {
-      expect(item.text()).not.toMatch(han);
-    }
     expect(wrapper.find(".gain-label").text()).not.toMatch(han);
     expect(wrapper.find(".gain-help").text()).not.toMatch(han);
     for (const card of voicePage.findAll(".tool-card")) {
