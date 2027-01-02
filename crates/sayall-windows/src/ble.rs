@@ -6251,6 +6251,13 @@ fn handle_control(
             if let Some(active_session) = session.as_ref() {
                 crate::remote_target::set_active(Some(active_session.address));
             }
+            // 新会话开始即清空上一轮音频完整度，避免旧的 degraded 结果在尚未
+            // 重新说话时继续触发“最近一次语音可能不完整”提示。
+            {
+                let mut snapshot = lock(state);
+                snapshot.voice_audio_health = VoiceAudioHealth::Unknown;
+                snapshot.voice_audio_rate_hz = None;
+            }
             AUDIO_NOTIFY_COUNT.store(0, Ordering::Relaxed);
             AUDIO_NOTIFY_BYTES.store(0, Ordering::Relaxed);
             // 报告层语音路径可能不经过 MIC_OPEN：这里再发一次取消（幂等）。

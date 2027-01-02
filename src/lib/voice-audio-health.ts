@@ -57,6 +57,16 @@ export function resolveVoiceInputNotice(input: VoiceInputNoticeInput): VoiceInpu
   return "none";
 }
 
+/** 选中的内置工具刚刚从「未运行」变为「运行中」：上一轮音频结果已过期，先忽略到下一轮。 */
+export function toolJustStartedRunning(
+  previousTool: "vokie" | "typeless" | null,
+  previousRunning: boolean | null,
+  tool: "vokie" | "typeless" | null,
+  running: boolean | null,
+): boolean {
+  return previousTool !== null && previousTool === tool && previousRunning === false && running === true;
+}
+
 /**
  * 一句用户语言：不出现样本率、MTU、BLE 调度等内部词。
  * 连接页与向导第⑥步共用，保证同一事实同一说法。

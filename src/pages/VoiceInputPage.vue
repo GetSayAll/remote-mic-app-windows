@@ -16,6 +16,7 @@ import { t } from "../lib/i18n";
 import {
   normalizeVoiceAudioHealth,
   resolveVoiceInputNotice,
+  toolJustStartedRunning,
   voiceAudioDegradedText,
 } from "../lib/voice-audio-health";
 import type {
@@ -985,6 +986,15 @@ watch(
   (health) => {
     if (health !== "degraded") {
       voiceAudioDegradedDismissed.value = false;
+    }
+  },
+);
+watch(
+  () => [selectedAppTool.value, selectedToolRunning.value] as const,
+  ([tool, running], [previousTool, previousRunning]) => {
+    if (toolJustStartedRunning(previousTool, previousRunning, tool, running)) {
+      // 工具刚启动：之前的 degraded 是旧会话留下的，等下一次语音结束再提示。
+      voiceAudioDegradedDismissed.value = true;
     }
   },
 );
