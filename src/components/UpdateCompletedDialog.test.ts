@@ -17,7 +17,7 @@ describe("update completed dialog", () => {
 
     expect(wrapper.get("h3").text()).toBe("无线麦 SayAll 已更新");
     expect(wrapper.get("h3 .update-completed-brand").text()).toBe("SayAll");
-    expect(wrapper.text()).toContain("已成功更新到版本 1.0.0。");
+    expect(wrapper.get(".update-completed-message").text()).toBe("已成功更新到版本 1.0.0");
     expect(wrapper.get("button").text()).toBe("好");
   });
 

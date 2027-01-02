@@ -40,7 +40,7 @@ onMounted(() => {
   >
     <h3 id="update-completed-title">{{ titleParts.before }}<span class="update-completed-brand">SayAll</span>{{ titleParts.after }}</h3>
     <p class="update-completed-message" :class="{ 'with-reboot': props.rebootNote }">
-      {{ t("已成功更新到版本 {version}。", { version: props.version }) }}
+      {{ t("已成功更新到版本 {version}", { version: props.version }) }}
     </p>
     <p v-if="props.rebootNote" class="update-completed-reboot">{{ props.rebootNote }}</p>
     <footer class="update-completed-footer">
