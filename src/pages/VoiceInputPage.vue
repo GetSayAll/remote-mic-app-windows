@@ -15,7 +15,7 @@ import {
 import { t } from "../lib/i18n";
 import {
   normalizeVoiceAudioHealth,
-  shouldShowVoiceAudioDegraded,
+  resolveVoiceInputNotice,
   voiceAudioDegradedText,
 } from "../lib/voice-audio-health";
 import type {
@@ -988,14 +988,30 @@ watch(
     }
   },
 );
-const voiceAudioDegradedNote = computed(() => {
-  if (voiceAudioDegradedDismissed.value) {
+const voiceInputNotice = computed(() =>
+  resolveVoiceInputNotice({
+    health: normalizeVoiceAudioHealth(
+      props.runtime?.platform.connection.voiceAudioHealth ?? "unknown",
+    ),
+    audioDismissed: voiceAudioDegradedDismissed.value,
+    selectedAppTool: selectedAppTool.value,
+    toolInstalled: selectedToolInstalled.value,
+    toolRunning: selectedToolRunning.value,
+  }),
+);
+const voiceAudioDegradedNote = computed(() =>
+  voiceInputNotice.value === "audio_degraded" ? voiceAudioDegradedText() : null,
+);
+const voiceToolNotRunningTitle = computed(() =>
+  selectedAppTool.value === "vokie" ? t("Vokie 没有运行") : t("Typeless 没有运行"),
+);
+const voiceToolNotRunningNote = computed(() => {
+  if (voiceInputNotice.value !== "tool_not_running") {
     return null;
   }
-  const health = props.runtime?.platform.connection.voiceAudioHealth ?? "unknown";
-  return shouldShowVoiceAudioDegraded(normalizeVoiceAudioHealth(health))
-    ? voiceAudioDegradedText()
-    : null;
+  return selectedAppTool.value === "vokie"
+    ? t("按住遥控器语音键不会唤起它。打开 Vokie 后再试。")
+    : t("打开 Typeless 后再试。");
 });
 function dismissVoiceAudioDegradedNote(): void {
   voiceAudioDegradedDismissed.value = true;
@@ -1101,7 +1117,15 @@ onUnmounted(() => {
 
     <article class="card setup-card voice-guide-panel">
       <div
-        v-if="voiceAudioDegradedNote"
+        v-if="voiceToolNotRunningNote"
+        class="info-callout warning callout-small voice-audio-callout voice-tool-not-running-callout"
+        role="status"
+      >
+        <strong>{{ voiceToolNotRunningTitle }}</strong>
+        <p>{{ voiceToolNotRunningNote }}</p>
+      </div>
+      <div
+        v-else-if="voiceAudioDegradedNote"
         class="info-callout warning callout-small voice-audio-callout"
         role="status"
       >
@@ -1136,8 +1160,8 @@ onUnmounted(() => {
                 <div
                   class="tool-card"
                   :class="{ selected: voiceInputTool === card.id }"
-                  role="radio"
-                  :aria-checked="voiceInputTool === card.id"
+                  role="button"
+                  :aria-pressed="voiceInputTool === card.id"
                   :aria-disabled="toolCardDisabled ? 'true' : undefined"
                   :tabindex="toolCardDisabled ? undefined : 0"
                   :title="t(card.note)"

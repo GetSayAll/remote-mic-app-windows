@@ -9,6 +9,10 @@ export default {
   "如果多个输入法使用同一个快捷键，按下语音键可能被另一个输入法抢走，甚至切回另一个输入法；请给它们设置不同的快捷键。":
     "If several input methods use the same shortcut, pressing the voice button may be taken over by another input method and even switch back to it. Give them different shortcuts.",
   "Vokie 没有运行：按住遥控器语音键不会唤起它。打开 Vokie 后再试。": "Vokie is not running. Open Vokie and try again.",
+  "Vokie 没有运行": "Vokie is not running",
+  "Typeless 没有运行": "Typeless is not running",
+  "按住遥控器语音键不会唤起它。打开 Vokie 后再试。": "Pressing the remote voice button will not open it. Open Vokie and try again.",
+  "打开 Typeless 后再试。": "Open Typeless and try again.",
   "操作没有完成，请稍后重试": "The action did not complete. Try again later.",
   "连接出现问题，请稍后重试。": "There is a connection problem. Try again later.",
   "遥控器没有响应这台电脑": "The remote is not responding to this PC",
