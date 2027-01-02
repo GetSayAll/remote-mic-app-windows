@@ -78,3 +78,11 @@
 - **低灵敏度麦克风增益**：FW 26.0 新批次原始底噪约 -50 dBFS（旧款 A3 热麦约 -20 dBFS 且带 33 Hz 嗡声，首帧 rms 约 4000–7700，新批次首帧约 260）；同一 12 dB 用户增益下电平过低（实测 `voice_level peak -29 / rms -48 dBFS`，语音工具几乎收不到）。A3 240B 帧按首帧原始 rms <1500 判为低灵敏度批次，使用 `用户增益 +12 dB` 并封顶 24 dB（当前 12 dB 设置实际 24 dB）；旧款热麦保持用户增益不变。
 - **自动化 `passed`**：`cargo fmt --all -- --check`；`cargo test -p sayall-core -p sayall-bth-etw-collector -p sayall-windows --lib`（`sayall-core` 121、collector 12、`sayall-windows` 913 passed / 26 ignored）、`cargo check --workspace`、`cargo check -p sayall-windows-app --features runtime-simulation`；新增 `decodes_single_byte_a3_fw26_short_reports`、`tracker_handles_single_byte_press_release_pairs`、`cast_notification_classification_handles_short_reports_and_atvv_ambiguity`、`a3_quiet_fw26_frames_boost_but_hot_microphone_keeps_user_gain` 与采集器 1 字节路由用例。真机 ETW payload 抓包 `passed`；同一套 Chromecast 修正在 2.0.23 本地包（基于多遥控器基底）真机确认按键与语音出字正常；本分支独立本地包与旧款 A0 / RC001 / RC003 真机回归 `deferred`。
 
+
+## 旧款 A3 语音稀疏/收尾多按与连接参数回退（2027-01-02，2.0.44 真机定位）
+
+- **症状**：旧款 A3（热麦 240B 批次）语音 6~7 帧/秒（`voice_audio_rate degraded ~3000Hz`），说完整句不上屏；按一次后语音条不随松键收起，常需再补按；A0/新款 A3 正常。
+- **日志证据（2.0.44）**：旧款 A3 参数保持 `12/0/200`、`before=12/0/200` 时仍 `voice_audio_rate degraded rate_hz=3001 samples=18720 duration_ms=6236`；其 `MIC_OPEN(0C 01)` 收到的是 `04 03 02 <非零 id>`（HTT 远端流），不是 `04 00 02 00`。同期 A0/新款 A3 返回 host stream 0 且 13~15k 满速。此前 2.0.43 把语音路径重发连接参数改为先 `Close()` 旧请求，反而触发 `source=changed 10/79/1000`，已确认不是根因并全部移除（连接建立时单次请求持有到清理即可）。
+- **根因（对齐 Mac `ChromecastAudioClient`）**：远端自行发起的物理流（HTT/PTT）结束后，必须用**精确 stream id** 补发 `MIC_CLOSE`；仅关闭宿主锁存流会让远端停留在“语音键已按下”状态，后续 `MIC_OPEN` 只能换来稀疏流，且收尾手势被连按防抖吞掉（表现为多按）。2.0.16 为 240B 帧豁免物理流关闭是误伤；现 `poll_due` 已在物理手势进行中延后 `MIC_OPEN`，不再需要该豁免。
+- **修复**：移除 `chromecast_physical_close_needed` 的 160B-only 特例——所有 Chromecast 物理流结束都按精确 id 发 `MIC_CLOSE`，再等待 `LATCH_SETTLE_DELAY` 发 `MIC_OPEN`；保留“物理手势进行中延后锁存”的保护。视觉/按键/其他型号路径未改。
+- **自动化**：`chromecast_voice` 状态机用例（`first_tap_latches_host_stream_and_second_tap_stops` 等）继续断言 latch/stop 携带 `close_physical` 精确 id；全量 `sayall-windows` 单测见当版提交记录。

@@ -148,3 +148,8 @@
 - 自动化覆盖：四步标题与副标题、测试输入框清空、工具卡徽标与官网入口、第 2 步逐行提示与工具/目标切换提示、第 3 步常用快捷键（加载/新增/删除/删除失败回退/预设不重复加入/持久化调用）、第 4 步状态无关的一次性/每次使用清单、自动切换卡（默认开启、关闭锁定态、内联目标列表、当前输入法、新提示文案、橙色错误、系统增删同步、定时同步）、语音会话锁定、个性化配置导出导入。
 - 浏览器预览仅证明静态布局与交互状态，不替代真实 App 与系统输入法验证。
 - 真实遥控器 RC001/RC003、真实 TSF 输入法切换与确认选中、慢速云识别/流式上屏下提交稳定后再恢复原输入法（UIA 不可用时的 1.5 秒兜底）、自定义 Ctrl+Shift 快捷键不触发系统输入法切换、用户手动切走不覆盖、自动切换失败阻断语音键、Vokie/Typeless 真实文字上屏仍须现场验收。
+
+## 设备级 Alt 首按读端探测（2027-01-02，对齐 Mac 首按闭环）
+
+- 背景：小米等实体语音「其他工具 + 单侧 Alt」走 broker 虚拟键盘按住；冷启动/刚切换输入法时，首次 RightAlt 可能未被目标输入法消费，表现为语音条不出现或一闪即收（Mac 同类问题以 `SoftwareFnTriggerRecoveryPolicy` 修复）。
+- 修复：按下前记录外部 WASAPI 录音会话基线；按住后复用 `ime_capture_probe` 等待新活跃录音会话（超时沿用 1200ms）。若超时未观察到输入法响应，则松开并按同一 Alt 重按一次（间隔 70ms，缓存的 300 秒 unresponsive 结论避免每次干等）；无论成败日志记录 `voice_ime_probe session=... path=broker_alt outcome=accepted|unresponsive|retried|retry_failed|unavailable|baseline_unavailable`，并保留 `chord_press/chord_release` 成对日志。A0/A3/Xiaomi 共用该路径，不改变音频与按键映射。

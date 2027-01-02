@@ -212,6 +212,17 @@ pub(crate) fn voice_hold_via_service(
         && crate::service_inject::should_escalate(target_integrity, gate_alive)
 }
 
+/// 实体设备级 Alt（broker_alt）首按后的输入法读端探测间隔与重试间隔。
+/// 无响应结论复用 `ime_capture_probe` 的 300 秒记忆，避免每次首按都等待。
+const BROKER_ALT_READER_RETRY_GAP: Duration = Duration::from_millis(70);
+
+fn broker_alt_reader_probe_enabled(
+    physical_path: Option<u16>,
+    remembered_unresponsive: bool,
+) -> bool {
+    physical_path.is_some() && !remembered_unresponsive
+}
+
 /// 其他工具自定义组合键在普通前台先走 SendInput；只有观察到输入法
 /// 打开录音会话才保持该路径（可保留实时转写），否则回退服务虚拟键盘。
 pub(crate) fn voice_capture_probe_needed(
@@ -561,54 +572,9 @@ fn voice_audio_health_token(health: VoiceAudioHealth) -> &'static str {
 #[cfg(test)]
 mod voice_audio_rate_tests {
     use super::{
-        classify_voice_audio_rate, connection_parameters_need_throughput,
-        should_recover_voice_rate, voice_audio_health_token, ConnectionParametersObservation,
-        VoiceAudioHealth, VOICE_DEGRADED_SAMPLE_RATE_HZ,
+        classify_voice_audio_rate, voice_audio_health_token, VoiceAudioHealth,
+        VOICE_DEGRADED_SAMPLE_RATE_HZ,
     };
-
-    #[test]
-    fn throughput_request_targets_only_degraded_parameters() {
-        let observed = |interval_units, latency_events, timeout_units| {
-            ConnectionParametersObservation::Observed {
-                interval_units,
-                latency_events,
-                timeout_units,
-            }
-        };
-        // 正常高吞吐 / 可用参数：跳过请求，避免扰动已有链路。
-        assert!(!connection_parameters_need_throughput(observed(12, 0, 200)));
-        assert!(!connection_parameters_need_throughput(observed(
-            12, 32, 500
-        )));
-        // 真机 2.0.43 旧款 A3 掉速时的低功耗参数：必须重请求。
-        assert!(connection_parameters_need_throughput(observed(
-            10, 79, 1000
-        )));
-        assert!(connection_parameters_need_throughput(observed(10, 49, 500)));
-        assert!(connection_parameters_need_throughput(observed(
-            16, 10, 1000
-        )));
-        // 读不到当前参数时不盲目重请求。
-        assert!(!connection_parameters_need_throughput(
-            ConnectionParametersObservation::Unavailable(0x8000_0001)
-        ));
-        assert!(!connection_parameters_need_throughput(
-            ConnectionParametersObservation::NotConnected
-        ));
-    }
-
-    #[test]
-    fn voice_rate_probe_flags_only_slow_streams() {
-        // 900ms 窗口：正常 A3 约 27 帧、A0 约 36 帧；掉速的 A3 约 6 帧。
-        assert!(!should_recover_voice_rate(27, 900));
-        assert!(!should_recover_voice_rate(36, 900));
-        assert!(should_recover_voice_rate(6, 900));
-        assert!(should_recover_voice_rate(0, 900));
-        // 边界：恰好 15 帧/秒不算低速，低于才触发恢复。
-        assert!(!should_recover_voice_rate(15, 1_000));
-        assert!(should_recover_voice_rate(14, 1_000));
-        assert!(!should_recover_voice_rate(0, 0));
-    }
 
     #[test]
     fn full_rate_sessions_are_full() {
@@ -769,8 +735,9 @@ mod voice_attempt_tests {
 #[cfg(test)]
 mod physical_voice_path_tests {
     use super::{
-        alt_key_label, alt_release_insurance_allowed, alt_vk_for_usage, custom_alt_usage,
-        physical_voice_path, voice_capture_probe_needed, voice_hold_via_service,
+        alt_key_label, alt_release_insurance_allowed, alt_vk_for_usage,
+        broker_alt_reader_probe_enabled, custom_alt_usage, physical_voice_path,
+        voice_capture_probe_needed, voice_hold_via_service,
     };
     use crate::send_input::{KeyChord, KeyCode};
     use sayall_core::settings::VoiceInputTool;
@@ -819,6 +786,14 @@ mod physical_voice_path_tests {
             physical_voice_path(Some(VoiceInputTool::Other), left.as_ref(), true),
             Some(0x00E2)
         );
+    }
+
+    #[test]
+    fn broker_reader_probe_skips_when_not_applicable_or_recently_unresponsive() {
+        assert!(broker_alt_reader_probe_enabled(Some(0x00E6), false));
+        assert!(broker_alt_reader_probe_enabled(Some(0x00E2), false));
+        assert!(!broker_alt_reader_probe_enabled(None, false));
+        assert!(!broker_alt_reader_probe_enabled(Some(0x00E6), true));
     }
 
     #[test]
@@ -2386,77 +2361,8 @@ fn worker_loop(
     // 现场（Win10 + 快速启动 + Realtek 8852）的循环根因在 OS/驱动层，
     // 应用侧重连改不了它，但需要能一次日志拉取就认出这个形状。
     let mut disconnect_loop = DisconnectLoopDetector::new();
-    // 语音流起流后 900ms 探测一次真实通知速率；低速（<15 帧/秒）时自动重试
-    // 高吞吐连接参数请求并再探测一次（0=未开始，1=首次等待，2=重试后等待，3=完成）。
-    let mut voice_rate_probe_stage: u8 = 0;
-    let mut voice_rate_probe_due: Option<Instant> = None;
-    let mut voice_rate_probe_baseline: u64 = 0;
 
     loop {
-        if pipeline.state() == VoiceSessionState::Streaming
-            && session
-                .as_ref()
-                .is_some_and(|active| active.model == RemoteModel::Chromecast)
-        {
-            let now = Instant::now();
-            match voice_rate_probe_stage {
-                0 => {
-                    voice_rate_probe_baseline = AUDIO_NOTIFY_COUNT.load(Ordering::Relaxed);
-                    voice_rate_probe_due = Some(now + VOICE_RATE_PROBE_DELAY);
-                    voice_rate_probe_stage = 1;
-                }
-                1 if voice_rate_probe_due.is_some_and(|due| now >= due) => {
-                    let callbacks = AUDIO_NOTIFY_COUNT
-                        .load(Ordering::Relaxed)
-                        .saturating_sub(voice_rate_probe_baseline);
-                    let elapsed_ms = VOICE_RATE_PROBE_DELAY.as_millis() as u64;
-                    let low = should_recover_voice_rate(callbacks, elapsed_ms);
-                    let params = session
-                        .as_ref()
-                        .map(|active| {
-                            connection_parameters_short(read_connection_parameters(&active.device))
-                        })
-                        .unwrap_or_else(|| "none".to_owned());
-                    gatt_note(format!(
-                        "cast_voice action=rate_probe stage=initial dev={link_key} callbacks={callbacks} elapsed_ms={elapsed_ms} result={} params={params}",
-                        if low { "low" } else { "ok" }
-                    ));
-                    if low {
-                        request_voice_throughput_params(
-                            &mut session,
-                            "cast_voice_low_rate",
-                            &link_key,
-                        );
-                    }
-                    voice_rate_probe_baseline = AUDIO_NOTIFY_COUNT.load(Ordering::Relaxed);
-                    voice_rate_probe_due = Some(now + VOICE_RATE_PROBE_DELAY);
-                    voice_rate_probe_stage = 2;
-                }
-                2 if voice_rate_probe_due.is_some_and(|due| now >= due) => {
-                    let callbacks = AUDIO_NOTIFY_COUNT
-                        .load(Ordering::Relaxed)
-                        .saturating_sub(voice_rate_probe_baseline);
-                    let elapsed_ms = VOICE_RATE_PROBE_DELAY.as_millis() as u64;
-                    let low = should_recover_voice_rate(callbacks, elapsed_ms);
-                    let params = session
-                        .as_ref()
-                        .map(|active| {
-                            connection_parameters_short(read_connection_parameters(&active.device))
-                        })
-                        .unwrap_or_else(|| "none".to_owned());
-                    gatt_note(format!(
-                        "cast_voice action=rate_probe stage=after_retry dev={link_key} callbacks={callbacks} elapsed_ms={elapsed_ms} result={} params={params}",
-                        if low { "low" } else { "ok" }
-                    ));
-                    voice_rate_probe_due = None;
-                    voice_rate_probe_stage = 3;
-                }
-                _ => {}
-            }
-        } else {
-            voice_rate_probe_stage = 0;
-            voice_rate_probe_due = None;
-        }
         let voice_stall_deadline = if pipeline.state() == VoiceSessionState::Streaming {
             last_voice_audio_at.map(|last| last + VOICE_AUDIO_STALL_TIMEOUT)
         } else {
@@ -2470,10 +2376,7 @@ fn worker_loop(
         let deadline = nearest_deadline(
             nearest_deadline(
                 nearest_deadline(capabilities_deadline, reconnect_deadline),
-                nearest_deadline(
-                    nearest_deadline(extend_deadline, voice_stall_deadline),
-                    voice_rate_probe_due,
-                ),
+                nearest_deadline(extend_deadline, voice_stall_deadline),
             ),
             nearest_deadline(
                 typeless_tap.next_deadline(),
@@ -3368,19 +3271,6 @@ fn worker_loop(
                         observation,
                     )
                 ));
-                // 空闲/多遥控器干扰下链路会被 Windows/遥控器降回低功耗参数
-                // （2.0.43：旧款 A3 空闲后变 10/79/1000，下一次首按语音开头
-                // 丢失）。观察到降级就立即追加高吞吐请求，不等开流。
-                if message_generation == connection_generation
-                    && session.is_some()
-                    && connection_parameters_need_throughput(observation)
-                {
-                    request_voice_throughput_params(
-                        &mut session,
-                        "conn_params_downgraded",
-                        &link_key,
-                    );
-                }
             }
             WorkerMessage::CallbackError {
                 connection_generation: message_generation,
@@ -5279,80 +5169,22 @@ fn read_connection_parameters(device: &BluetoothLEDevice) -> ConnectionParameter
     }
 }
 
-/// 语音开始前重新请求高吞吐连接参数：多遥控器同时在线时，空闲链路会被
-/// Windows/遥控器改成高延迟参数（如 2.0.43 真机：旧款 A3 空闲约 26 秒后
-/// 从 12/0/200 掉到 10/79/1000），A3 麦克风通知频率掉到约 7 帧/秒（正常
-/// 30+ 帧/秒），写进虚拟线的音频只剩约一半甚至 1/5，外部输入法识别不出字。
+/// 语音开流/宿主持续流时只读连接参数留痕，不再重发偏好请求。
 ///
-/// 关键约束（2.0.43 真机日志）：Close 或释放上一份 WinRT 请求会让 Windows
-/// 立刻把链路恢复成默认低功耗参数（`source=changed 10/79/1000` 在 Close 后
-/// 100–300ms 出现），所以**绝不能关闭/覆盖旧请求**；新请求只追加持有到
-/// `extra_params_requests`，会话清理时统一释放。参数已经可用时跳过，避免
-/// 正常链路被反复扰动。日志带匿名设备 token 与请求前读回。
-const MAX_EXTRA_PARAMS_REQUESTS: usize = 16;
-
-fn connection_parameters_need_throughput(observation: ConnectionParametersObservation) -> bool {
-    match observation {
-        ConnectionParametersObservation::Observed {
-            interval_units,
-            latency_events,
-            ..
-        } => interval_units > 12 || latency_events > 32,
-        ConnectionParametersObservation::Unavailable(_)
-        | ConnectionParametersObservation::NotConnected => false,
-    }
-}
-
-fn request_voice_throughput_params(
-    session: &mut Option<BleSession>,
-    trigger: &'static str,
-    dev: &str,
-) {
-    let Some(active) = session.as_mut() else {
+/// 2027-01-02 真机结论（2.0.43/2.0.44）：Close/覆盖连接参数请求会让 Windows
+/// 立刻把链路恢复到默认低功耗参数；而旧款 A3 的 ~6 帧/秒掉速在参数保持
+/// 12/0/200 时仍然存在，真正原因是物理流未按精确 stream id 关闭，导致
+/// MIC_OPEN 没能建立宿主持续流（见 Chromecast MIC_CLOSE 策略，对齐 Mac）。
+/// 连接建立时申请一次 ThroughputOptimized 并持有到清理即可，语音路径不再扰动。
+fn log_voice_connection_parameters(session: &Option<BleSession>, trigger: &'static str, dev: &str) {
+    let Some(active) = session.as_ref() else {
         return;
     };
-    let before_observation = read_connection_parameters(&active.device);
-    let before = connection_parameters_short(before_observation);
-    let held_requests =
-        usize::from(active.params_request.is_some()) + active.extra_params_requests.len();
-    if !connection_parameters_need_throughput(before_observation) {
-        gatt_note(format!(
-            "conn_params phase=skipped reason=acceptable trigger={trigger} dev={dev} before={before} held_requests={held_requests} connection_generation={}",
-            active.connection_generation
-        ));
-        return;
-    }
-    if active.extra_params_requests.len() >= MAX_EXTRA_PARAMS_REQUESTS {
-        gatt_note(format!(
-            "conn_params phase=skipped reason=request_cap trigger={trigger} dev={dev} before={before} held_requests={held_requests} connection_generation={}",
-            active.connection_generation
-        ));
-        return;
-    }
-    let Ok(parameters) = BluetoothLEPreferredConnectionParameters::ThroughputOptimized() else {
-        gatt_note(format!(
-            "conn_params phase=requested mode=throughput_optimized trigger={trigger} dev={dev} result=preset_unavailable before={before}"
-        ));
-        return;
-    };
-    match active
-        .device
-        .RequestPreferredConnectionParameters(&parameters)
-    {
-        Ok(request) => {
-            active.extra_params_requests.push(request);
-            let held_requests =
-                usize::from(active.params_request.is_some()) + active.extra_params_requests.len();
-            gatt_note(format!(
-                "conn_params phase=requested mode=throughput_optimized trigger={trigger} dev={dev} before={before} held_requests={held_requests} connection_generation={}",
-                active.connection_generation
-            ));
-        }
-        Err(error) => gatt_note(format!(
-            "conn_params phase=completed terminal_result=failed trigger={trigger} dev={dev} before={before} held_requests={held_requests} reason=request_failed hresult=0x{:08X}",
-            error.code().0 as u32
-        )),
-    }
+    let params = connection_parameters_short(read_connection_parameters(&active.device));
+    gatt_note(format!(
+        "conn_params phase=observed source=voice_trigger trigger={trigger} dev={dev} params={params} connection_generation={}",
+        active.connection_generation
+    ));
 }
 
 fn connection_parameters_short(observation: ConnectionParametersObservation) -> String {
@@ -5367,17 +5199,6 @@ fn connection_parameters_short(observation: ConnectionParametersObservation) -> 
         }
         ConnectionParametersObservation::NotConnected => "not_connected".to_owned(),
     }
-}
-
-/// 语音流起流后短窗口探测：正常 A3 240B 帧约 30 帧/秒、A0 约 40 帧/秒；
-/// 多遥控器下掉到约 6 帧/秒时外部输入法无法识别（真机 2026-12-29/2027-01-02）。
-/// 低于 15 帧/秒视为低速率并触发一次参数重请求（纯函数，单测覆盖）。
-const VOICE_RATE_PROBE_DELAY: Duration = Duration::from_millis(900);
-const VOICE_RATE_PROBE_MIN_CALLBACKS_PER_SEC: u64 = 15;
-
-fn should_recover_voice_rate(callbacks: u64, elapsed_ms: u64) -> bool {
-    elapsed_ms > 0
-        && callbacks.saturating_mul(1_000) < elapsed_ms * VOICE_RATE_PROBE_MIN_CALLBACKS_PER_SEC
 }
 
 /// 连接参数 A/B 诊断开关（2026-11-30 现场）：
@@ -5696,15 +5517,14 @@ fn stream_id_token(id: Option<u8>) -> String {
     id.map_or_else(|| "none".to_owned(), |id| format!("0x{id:02X}"))
 }
 
-/// 新款 A3（CAPS frame_size=240）在物理松键时遥控器已用 `AUDIO_STOP` 结束
-/// 物理流，再补 `MIC_CLOSE` 会让后续 `MIC_OPEN` 锁存的持续流没有音频；旧款
-/// A0（160 字节帧）保持原关闭序列。
-fn chromecast_physical_close_needed(pipeline: &AtvvVoicePipeline) -> bool {
-    pipeline
-        .capabilities()
-        .map_or(true, |capabilities| capabilities.frame_size < 240)
-}
-
+/// 遥控器自行结束的物理流（HTT/PTT）必须用精确 stream id 补 `MIC_CLOSE`
+/// （对齐 Mac 端 ChromecastAudioClient 的 physical_close）：
+/// - 固件只在物理流真正关掉后才接受下一次 `MIC_OPEN`；漏发会让远端一直停在
+///   “助手键已按下”状态，后续锁存流退化为 6~7 帧/秒的稀疏流（旧款 A3 2.0.44
+///   真机：params=12/0/200 仍只有 3k 样本率），并出现收尾要多按几次。
+/// - 2.0.16 曾因「物理流关闭 + 手势进行中补发 MIC_OPEN」组合导致无音频，改为
+///   对 240B 帧跳过关闭；现在 `poll_due` 已保证物理手势进行中延后 `MIC_OPEN`，
+///   关闭本身必须恢复，不能再按帧长跳过。
 fn close_chromecast_streams(
     session: &mut Option<BleSession>,
     pipeline: &AtvvVoicePipeline,
@@ -5792,7 +5612,7 @@ fn handle_control(
                 });
             match outcome {
                 ChromecastStartOutcome::BeginFirstPress => {
-                    request_voice_throughput_params(session, "cast_voice_start", link_key);
+                    log_voice_connection_parameters(session, "cast_voice_start", link_key);
                     let mode = session
                         .as_ref()
                         .map(|active| active.chromecast_voice.mode().log_token())
@@ -5829,7 +5649,7 @@ fn handle_control(
                     return;
                 }
                 ChromecastStartOutcome::HostStreamGranted => {
-                    request_voice_throughput_params(session, "cast_host_stream", link_key);
+                    log_voice_connection_parameters(session, "cast_host_stream", link_key);
                     if let Err(error) = pipeline.switch_stream(stream_id) {
                         lock(state).last_error = Some(error.to_string());
                     } else {
@@ -5867,8 +5687,6 @@ fn handle_control(
             match outcome {
                 ChromecastStopOutcome::Ignore => return,
                 ChromecastStopOutcome::Latch { close_physical } => {
-                    let close_physical =
-                        close_physical.filter(|_| chromecast_physical_close_needed(pipeline));
                     close_chromecast_streams(
                         session,
                         pipeline,
@@ -5883,8 +5701,6 @@ fn handle_control(
                     return;
                 }
                 ChromecastStopOutcome::Debounced { close_physical } => {
-                    let close_physical =
-                        close_physical.filter(|_| chromecast_physical_close_needed(pipeline));
                     close_chromecast_streams(
                         session,
                         pipeline,
@@ -5909,8 +5725,6 @@ fn handle_control(
                     close_host,
                     end,
                 } => {
-                    let close_physical =
-                        close_physical.filter(|_| chromecast_physical_close_needed(pipeline));
                     close_chromecast_streams(
                         session,
                         pipeline,
@@ -6330,53 +6144,137 @@ fn handle_control(
                 let trigger = virtual_hid
                     .as_ref()
                     .expect("broker path requires a virtual HID trigger");
+                // 对齐 Mac 首按闭环恢复：合成 Alt 按下后如果目标输入法在预算内
+                // 没有打开新的 CABLE Output 录音会话（冷启动/刚切换输入法时常见），
+                // 松键再按一次，仅补救一次；无响应结论短暂记忆，避免每次干等。
+                let alt_probe_token = format!("alt-0x{alt_usage:04X}");
+                let alt_probe_enabled = broker_alt_reader_probe_enabled(
+                    Some(alt_usage),
+                    crate::ime_capture_probe::is_remembered_unresponsive(&alt_probe_token),
+                );
+                let probe_baseline = if alt_probe_enabled {
+                    crate::ime_capture_probe::active_external_capture_sessions()
+                } else {
+                    None
+                };
+                let mut hold_slot: Option<Box<dyn crate::phone_voice::VirtualHidHold>> = None;
+                let mut press_error: Option<String> = None;
                 match trigger.press_alt(alt_usage) {
-                    Ok(hold) => {
-                        // 防御：正常路径下上一轮已在停止/中止时释放；若仍有残留
-                        // owner，先交还再覆盖，避免直接 drop 丢失释放线程。
-                        release_virtual_hid_hold_async(held_virtual_hid, "press_replaces_hold");
-                        // 新一次成功按下 = 新代次；上一代释放后的解粘保险据此让位，
-                        // 避免把本次会话自己的 Alt 放掉（2026-12-14 现场）。
-                        let hold_epoch = BROKER_ALT_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
-                        *held_virtual_hid = Some(VoiceVirtualHold {
-                            hold,
-                            unstick: VirtualHoldUnstick::Alt {
-                                usage: alt_usage,
-                                epoch: hold_epoch,
-                            },
-                            // 单侧 Alt 只用于 Other（输入法语音入口），消费触发键且不补点。
-                            cancel_key: None,
-                        });
-                        VOICE_VIRTUAL_HOLD_ACTIVE.store(true, Ordering::Relaxed);
+                    Ok(hold) => hold_slot = Some(hold),
+                    Err(error) => press_error = Some(error),
+                }
+                if hold_slot.is_some() {
+                    if let Some(baseline) = probe_baseline.as_deref() {
+                        let started = Instant::now();
+                        match crate::ime_capture_probe::wait_for_new_active_capture(
+                            baseline,
+                            IME_CAPTURE_PROBE_TIMEOUT,
+                        ) {
+                            Some(true) => {
+                                crate::ime_capture_probe::remember_responsive(&alt_probe_token);
+                                gatt_note(format!(
+                                    "voice_ime_probe session={session_id} path=broker_alt outcome=accepted elapsed_ms={}",
+                                    started.elapsed().as_millis()
+                                ));
+                            }
+                            Some(false) => {
+                                let elapsed_ms = started.elapsed().as_millis();
+                                crate::ime_capture_probe::remember_unresponsive(&alt_probe_token);
+                                gatt_note(format!(
+                                    "voice_ime_probe session={session_id} path=broker_alt outcome=unresponsive elapsed_ms={elapsed_ms} action=retry_once"
+                                ));
+                                let release = hold_slot
+                                    .take()
+                                    .expect("hold present before reader retry")
+                                    .release();
+                                gatt_note(format!(
+                                    "chord_release result={} source=broker_alt reason=ime_reader_unresponsive",
+                                    if release.is_ok() { "ok" } else { "err" }
+                                ));
+                                if let Err(error) = release {
+                                    let epoch = BROKER_ALT_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
+                                    insure_broker_alt_released(
+                                        alt_usage,
+                                        epoch,
+                                        "ime_reader_retry_release_failed",
+                                    );
+                                    press_error = Some(format!(
+                                        "ime_reader_retry_release_failed: {error}"
+                                    ));
+                                } else {
+                                    std::thread::sleep(BROKER_ALT_READER_RETRY_GAP);
+                                    match trigger.press_alt(alt_usage) {
+                                        Ok(next) => {
+                                            hold_slot = Some(next);
+                                            gatt_note(format!(
+                                                "voice_ime_probe session={session_id} path=broker_alt outcome=retried gap_ms={}",
+                                                BROKER_ALT_READER_RETRY_GAP.as_millis()
+                                            ));
+                                        }
+                                        Err(error) => {
+                                            gatt_note(format!(
+                                                "voice_ime_probe session={session_id} path=broker_alt outcome=retry_failed error={error}"
+                                            ));
+                                            press_error = Some(error);
+                                        }
+                                    }
+                                }
+                            }
+                            None => gatt_note(format!(
+                                "voice_ime_probe session={session_id} path=broker_alt outcome=unavailable"
+                            )),
+                        }
+                    } else if alt_probe_enabled {
                         gatt_note(format!(
-                            "chord_press result=ok path=broker_alt session={session_id} usage=0x{alt_usage:04X} epoch={epoch} note=device_level_key"
+                            "voice_ime_probe session={session_id} path=broker_alt outcome=baseline_unavailable"
                         ));
                     }
-                    Err(error) => {
-                        gatt_note(format!(
-                            "chord_press result=err path=broker_alt session={session_id} usage=0x{alt_usage:04X} reason={error} fallback=unavailable"
-                        ));
-                        transcript_capture.cancel_audio();
-                        voice_level
-                            .log_and_reset(&session_id.to_string(), "aborted_broker_press_failed");
-                        abort_voice_session(
-                            session,
-                            pipeline,
-                            state,
-                            audio,
-                            send_input,
-                            typeless_tap,
-                            held_hotkey,
-                            held_virtual_hid,
-                            active_voice_samples,
-                            Some(session_id),
-                            "语音支持未能按下语音键。请重新运行无线麦 SayAll 安装包修复后再试。"
-                                .to_owned(),
-                            "voice_key_press_failed",
-                            usage,
-                        );
-                        return;
-                    }
+                }
+                if let Some(hold) = hold_slot {
+                    // 防御：正常路径下上一轮已在停止/中止时释放；若仍有残留
+                    // owner，先交还再覆盖，避免直接 drop 丢失释放线程。
+                    release_virtual_hid_hold_async(held_virtual_hid, "press_replaces_hold");
+                    // 新一次成功按下 = 新代次；上一代释放后的解粘保险据此让位，
+                    // 避免把本次会话自己的 Alt 放掉（2026-12-14 现场）。
+                    let hold_epoch = BROKER_ALT_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
+                    *held_virtual_hid = Some(VoiceVirtualHold {
+                        hold,
+                        unstick: VirtualHoldUnstick::Alt {
+                            usage: alt_usage,
+                            epoch: hold_epoch,
+                        },
+                        // 单侧 Alt 只用于 Other（输入法语音入口），消费触发键且不补点。
+                        cancel_key: None,
+                    });
+                    VOICE_VIRTUAL_HOLD_ACTIVE.store(true, Ordering::Relaxed);
+                    gatt_note(format!(
+                        "chord_press result=ok path=broker_alt session={session_id} usage=0x{alt_usage:04X} epoch={epoch} note=device_level_key"
+                    ));
+                } else {
+                    let error = press_error.unwrap_or_else(|| "relay_press_failed".to_owned());
+                    gatt_note(format!(
+                        "chord_press result=err path=broker_alt session={session_id} usage=0x{alt_usage:04X} reason={error} fallback=unavailable"
+                    ));
+                    transcript_capture.cancel_audio();
+                    voice_level
+                        .log_and_reset(&session_id.to_string(), "aborted_broker_press_failed");
+                    abort_voice_session(
+                        session,
+                        pipeline,
+                        state,
+                        audio,
+                        send_input,
+                        typeless_tap,
+                        held_hotkey,
+                        held_virtual_hid,
+                        active_voice_samples,
+                        Some(session_id),
+                        "语音支持未能按下语音键。请重新运行无线麦 SayAll 安装包修复后再试。"
+                            .to_owned(),
+                        "voice_key_press_failed",
+                        usage,
+                    );
+                    return;
                 }
             } else if let Some(chord) = lock(voice_hold_hotkey).clone() {
                 let mut held_via_service = false;
@@ -7062,9 +6960,6 @@ struct BleSession {
     /// ThroughputOptimized 连接参数请求（2026-09-07 新增）：持有以维持偏好
     /// 生效；Windows 11 前的宿主上请求失败时为 None（降级默认参数）。
     params_request: Option<BluetoothLEPreferredConnectionParametersRequest>,
-    /// 语音开流期间追加的高吞吐参数请求：必须与 `params_request` 一并持有到
-    /// 会话清理，不能关闭或覆盖旧请求（关闭会立刻让 Windows 回退低功耗）。
-    extra_params_requests: Vec<BluetoothLEPreferredConnectionParametersRequest>,
     /// 诊断开关 `SAYALL_BLE_MAINTAIN` 打开时持有的 GATT 会话；用于验证
     /// Windows 是否在空闲时主动断开链路。默认 None，不影响既有路径。
     maintain_session: Option<GattSession>,
@@ -7214,7 +7109,6 @@ impl PendingBleConnection {
                 .expect("pending connection subscription is owned"),
             params_token: self.params_token.take(),
             params_request: self.params_request.take(),
-            extra_params_requests: Vec::new(),
             maintain_session: self.maintain_session.take(),
             last_notify_at: None,
             enrich_at: None,
@@ -8223,21 +8117,6 @@ impl BleSession {
                         ));
                     }
                 }
-            }
-            let extra_requests: Vec<_> = self.extra_params_requests.drain(..).collect();
-            if !extra_requests.is_empty() {
-                let mut closed = 0usize;
-                for request in extra_requests {
-                    if request.Close().is_ok() {
-                        closed += 1;
-                    } else {
-                        best_effort_failures += 1;
-                    }
-                }
-                gatt_note(format!(
-                    "conn_params phase=released terminal_result=submitted source=session_cleanup extras={closed} connection_generation={} effective=unknown",
-                    self.connection_generation
-                ));
             }
             if let Some(session) = self.maintain_session.take() {
                 let _ = session.SetMaintainConnection(false);
@@ -9801,20 +9680,6 @@ impl Drop for WinRtApartment {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn chromecast_physical_close_only_applies_to_frame_160_firmware() {
-        let mut legacy = AtvvVoicePipeline::default();
-        legacy
-            .handle_control(&[0x0B, 0x01, 0x00, 0x02, 0x03, 0x00, 0xA0, 0x00, 0x00])
-            .expect("legacy A0 capabilities");
-        assert!(chromecast_physical_close_needed(&legacy));
-
-        let mut a3 = AtvvVoicePipeline::default();
-        a3.handle_control(&[0x0B, 0x01, 0x00, 0x02, 0x03, 0x00, 0xF0, 0x01, 0x00, 0x1A])
-            .expect("A3 capabilities");
-        assert!(!chromecast_physical_close_needed(&a3));
-    }
 
     #[test]
     fn voice_gain_logs_once_per_session_and_on_value_changes() {
