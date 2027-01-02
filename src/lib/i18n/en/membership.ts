@@ -192,8 +192,12 @@ export default {
   "获取支持": "Get support",
   "解锁键位方案": "Unlock button profiles",
   "解锁常用语": "Unlock Common Phrases",
+  "解锁双键点击": "Unlock Two-key Click",
+  "有新内容": "New content",
   "解锁 iOS App": "Unlock iOS App",
   "解锁微信小程序 SayAll": "Unlock WeChat Mini Program SayAll",
+  "按两次遥控器按键，点击当前窗口里的控件":
+    "Press remote keys twice to click a control in the frontmost window",
   "在 iPhone 上继续使用无线麦 SayAll App": "Keep using SayAll App on iPhone",
   "一次购买，长期有效，不自动续费": "One-time purchase, long-term access, no auto-renewal",
   "让语音输入更方便更快捷": "Make voice input easier and faster",
@@ -248,6 +252,7 @@ export default {
   "组合动作": "Routine",
   "推荐与回眸": "Picks and Reflections",
   "键位方案": "Button profiles",
+  "双键点击": "Two-key Click",
   "查看权益详情": "View benefits",
   "权益详情": "Benefits",
   "登录账号的设备名额已满 6 个。请联系 <a href=\"mailto:support@sayall.app\">support@sayall.app</a> 释放旧安装名额后再登录。错误码：-1201。":
