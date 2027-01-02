@@ -15,6 +15,7 @@ import {
 import { t } from "../lib/i18n";
 import {
   normalizeVoiceAudioHealth,
+  shouldShowVoiceAudioDegraded,
   voiceAudioDegradedText,
 } from "../lib/voice-audio-health";
 import type {
