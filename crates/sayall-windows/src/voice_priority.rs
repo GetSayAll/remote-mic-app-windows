@@ -626,6 +626,17 @@ fn set_state(
     }
 }
 
+/// 遥控器自身的 HOGP HID 接口和 ATVV 共用同一条 BLE 链路；对 HID 设备请求
+/// ThroughputOptimized 会把这条链路实际切到 12/0/200，导致 A0/旧款 A3 语音掉速
+/// （2027-01-02 真机：voice_priority 把未在应用内连接的 3 支遥控器 HOGP 当普通
+/// 键鼠加了 preset=throughput，A0 连续 5 次只有 8~9k；restore 后同一 A0 立刻 14.8k）。
+/// 因此按 Windows BLE 设备名排除所有已知遥控器（含暂未在应用内连接的），只保留
+/// 真正的非遥控器 BLE 键鼠。
+fn skip_hid_candidate_name(name: &str) -> bool {
+    crate::is_supported_remote_name(name)
+        || crate::remote_model_from_name(name) != crate::RemoteModel::Unknown
+}
+
 fn connected_hid_devices(exclude: &[u64]) -> Result<Vec<(u64, BluetoothLEDevice)>, String> {
     if exclude.is_empty() {
         return Ok(Vec::new());
@@ -648,6 +659,13 @@ fn connected_hid_devices(exclude: &[u64]) -> Result<Vec<(u64, BluetoothLEDevice)
             Ok(info) => info,
             Err(_) => continue,
         };
+        let info_name = info
+            .Name()
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        if skip_hid_candidate_name(&info_name) {
+            continue;
+        }
         let id = match info.Id() {
             Ok(id) => id,
             Err(_) => continue,
@@ -667,6 +685,15 @@ fn connected_hid_devices(exclude: &[u64]) -> Result<Vec<(u64, BluetoothLEDevice)
             Ok(device) => device,
             Err(_) => continue,
         };
+        if info_name.trim().is_empty()
+            && device
+                .Name()
+                .ok()
+                .is_some_and(|name| skip_hid_candidate_name(&name.to_string()))
+        {
+            let _ = device.Close();
+            continue;
+        }
         let services = match device.GetGattServicesWithCacheModeAsync(BluetoothCacheMode::Cached) {
             Ok(operation) => wait(operation).ok(),
             Err(_) => None,
@@ -795,6 +822,27 @@ fn restore_all(yielded: &mut Vec<YieldedDevice>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn voice_priority_skips_all_remote_hid_names() {
+        for name in [
+            "Chromecast Remote",
+            "小米蓝牙语音遥控器",
+            "小米蓝牙语音遥控器 2 Pro",
+            "Xiaomi Bluetooth Remote 2",
+        ] {
+            assert!(
+                skip_hid_candidate_name(name),
+                "remote HID must be skipped: {name}"
+            );
+        }
+        for name in ["", "Bluetooth Mouse", "BLE Keyboard", "MX Master 3"] {
+            assert!(
+                !skip_hid_candidate_name(name),
+                "non-remote HID must stay eligible: {name}"
+            );
+        }
+    }
 
     #[test]
     fn voice_priority_state_tokens_are_stable() {

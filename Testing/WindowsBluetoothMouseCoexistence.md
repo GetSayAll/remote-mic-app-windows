@@ -28,3 +28,14 @@
 | `conn_params ... no_active_session` | 同代次回调到达时遥控器会话已不存在 | 回调来自旧连接 |
 
 若新版仍复现，先按故障时刻对齐应用日志与 Windows 蓝牙设备事件，再对连接参数做单变量 A/B。`conn_params` 的数值单位：连接间隔单位为 1.25 ms，链路超时单位为 10 ms，延迟单位为连接事件数。日志不记录鼠标身份或输入报告。
+
+## 多遥控器 HOGP 误入语音优先预设（2027-01-02，A0 语音不稳定）
+
+- **现象**：新款 A3、小米 RC003、旧款 A3 语音满速正常；A0 多次语音只有约 8～9k 样本/秒（`voice_audio_rate degraded`），偶尔出字、偶尔不出或需重试。
+- **日志分界（2.0.46 真机会话）**：
+  - 启动时 `voice_priority ... hid_count=3` 并 3 次 `apply preset=throughput`；当时这 3 个“BLE HID 设备”其实是**未在应用内连接、但系统 HOGP 仍在线**的遥控器（旧款 A3、A0、小米），不是鼠标键盘。它们与 ATVV 语音共用同一条 BLE 链路，因此被连带切到 `12/0/200`。
+  - A0 于 06:20:27 连接时应用日志虽为 `conn_params phase=skipped reason=chromecast_default`，Windows 读回仍是 `12/0/200`；随后 5 次 A0 语音全部 `rate_hz=8258~9607` degraded。
+  - 06:23:26 四支遥控器均已在应用内连接后，`voice_priority ... hid_count=0` 触发 3 次 `restore`；A0 实测连接参数回到默认 `12/32/500`，06:24:04 下一次 A0 语音立刻 `rate_hz=14836` full（452 帧 / 9.75s）。
+- **根因**：`voice_priority::connected_hid_devices` 只按 `remote_target::addresses()` 排除已在应用内连接的遥控器地址；尚未在应用内连接的遥控器 HOGP HID 接口会被当成普通 BLE 键鼠，应用 ThroughputOptimized 预设并污染其语音链路。
+- **修复**：`connected_hid_devices` 按 Windows BLE 设备名排除所有已知遥控器（`is_supported_remote_name` 或 `remote_model_from_name != Unknown`，覆盖 Chromecast Remote / 小米遥控器 2 / 2 Pro / ARN9 及名称缺失后的 `BluetoothLEDevice.Name` 兜底）；只对真正的非遥控器 BLE 键鼠保留语音优先逻辑。新增单测 `voice_priority_skips_all_remote_hid_names`。
+- **影响边界**：仅改 `voice_priority` 的候选过滤，不改遥控器 ATVV 连接参数、语音处理、D2 或按键映射；A0/旧款 A3 走 Chromecast 默认参数，小米仍由 `BleSession` 申请 `ThroughputOptimized`。
